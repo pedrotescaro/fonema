@@ -1,0 +1,75 @@
+{
+  "versao": "1.0.0",
+  "descricao": "Inventário do português brasileiro usado no sistema e tabela de normalização de IPA. Deve bater com packages/shared/src/fonemas.ts.",
+  "consoantes": [
+    "p",
+    "b",
+    "t",
+    "d",
+    "k",
+    "g",
+    "f",
+    "v",
+    "s",
+    "z",
+    "ʃ",
+    "ʒ",
+    "tʃ",
+    "dʒ",
+    "m",
+    "n",
+    "ɲ",
+    "l",
+    "ʎ",
+    "ɾ",
+    "R"
+  ],
+  "semivogais": ["j", "w", "j̃", "w̃"],
+  "vogais": ["a", "e", "ɛ", "i", "o", "ɔ", "u", "ã", "ẽ", "ĩ", "õ", "ũ", "ɐ", "ɐ̃"],
+  "equivalentesPanphon": {
+    "R": "ʁ",
+    "g": "ɡ",
+    "tʃ": "t͡ʃ",
+    "dʒ": "d͡ʒ"
+  },
+  "normalizacao": {
+    "substituicoes": {
+      "ɡ": "g",
+      "y": "j",
+      "ʁ": "R",
+      "ʀ": "R",
+      "r": "R",
+      "x": "R",
+      "χ": "R",
+      "h": "R",
+      "ɦ": "R",
+      "ɹ": "ɾ",
+      "ɻ": "ɾ",
+      "ɫ": "l",
+      "t͡ʃ": "tʃ",
+      "d͡ʒ": "dʒ",
+      "ʧ": "tʃ",
+      "ʤ": "dʒ",
+      "ʊ": "u",
+      "ɪ": "i",
+      "ə": "ɐ"
+    },
+    "ignorar": ["ː", "ˑ", "ˌ", "/", "[", "]"],
+    "tonica": ["ˈ", "'"],
+    "separadoresSilaba": ["."],
+    "contextuais": [
+      {
+        "de": "tʃ",
+        "para": "t",
+        "antesDe": ["i", "ĩ", "j"],
+        "motivo": "Palatalização de /t/ diante de /i/ é alofônica no PB."
+      },
+      {
+        "de": "dʒ",
+        "para": "d",
+        "antesDe": ["i", "ĩ", "j"],
+        "motivo": "Palatalização de /d/ diante de /i/ é alofônica no PB."
+      }
+    ]
+  }
+}

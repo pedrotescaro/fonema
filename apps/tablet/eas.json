@@ -1,0 +1,17 @@
+{
+  "cli": { "appVersionSource": "local" },
+  "build": {
+    "development": {
+      "distribution": "internal",
+      "android": { "buildType": "apk" }
+    },
+    "preview": {
+      "distribution": "internal",
+      "android": { "buildType": "apk" }
+    },
+    "production": {
+      "env": { "EXPO_PUBLIC_FIREBASE_EMULATOR": "false" },
+      "android": { "buildType": "app-bundle" }
+    }
+  }
+}

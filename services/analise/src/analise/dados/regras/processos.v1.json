@@ -1,0 +1,175 @@
+{
+  "versao": "1.0.0",
+  "descricao": "Regras de mapeamento das diferenças de alinhamento para processos fonológicos. Uma diferença pode gerar mais de um processo (ex.: k > d = frontalização de velares + sonorização de plosivas). Diferença consonantal sem regra correspondente gera 'outros'.",
+  "ignorarDiferencasVocalicas": true,
+  "classes": {
+    "plosivas_surdas": ["p", "t", "k"],
+    "plosivas_sonoras": ["b", "d", "g"],
+    "plosivas": ["p", "b", "t", "d", "k", "g"],
+    "fricativas_surdas": ["f", "s", "ʃ"],
+    "fricativas_sonoras": ["v", "z", "ʒ"],
+    "fricativas": ["f", "v", "s", "z", "ʃ", "ʒ"],
+    "obstruintes_surdas": ["p", "t", "k", "f", "s", "ʃ", "tʃ"],
+    "obstruintes_sonoras": ["b", "d", "g", "v", "z", "ʒ", "dʒ"],
+    "velares": ["k", "g"],
+    "anteriores": ["p", "b", "t", "d", "f", "v", "s", "z", "m", "n", "l", "ɾ"],
+    "plosivas_anteriores": ["p", "b", "t", "d"],
+    "fricativas_alveolares": ["s", "z"],
+    "fricativas_palatais": ["ʃ", "ʒ"],
+    "liquidas": ["l", "ʎ", "ɾ", "R"],
+    "semivogais": ["j", "w", "j̃", "w̃"],
+    "consoantes": [
+      "p",
+      "b",
+      "t",
+      "d",
+      "k",
+      "g",
+      "f",
+      "v",
+      "s",
+      "z",
+      "ʃ",
+      "ʒ",
+      "tʃ",
+      "dʒ",
+      "m",
+      "n",
+      "ɲ",
+      "l",
+      "ʎ",
+      "ɾ",
+      "R"
+    ]
+  },
+  "regras": [
+    {
+      "processo": "reducao_silaba",
+      "quando": { "tipo": "silaba_omitida" },
+      "possibilidades": { "contar": "silabas_em_polissilabos" }
+    },
+    {
+      "processo": "harmonia_consonantal",
+      "quando": {
+        "tipo": "substituicao",
+        "esperado": ["consoantes"],
+        "condicao": "produzido_presente_na_palavra"
+      },
+      "possibilidades": { "contar": "segmentos", "classes": ["consoantes"] }
+    },
+    {
+      "processo": "plosivacao_fricativas",
+      "quando": { "tipo": "substituicao", "esperado": ["fricativas"], "produzido": ["plosivas"] },
+      "possibilidades": { "contar": "segmentos", "classes": ["fricativas"] }
+    },
+    {
+      "processo": "posteriorizacao_velar",
+      "quando": { "tipo": "substituicao", "esperado": ["anteriores"], "produzido": ["velares"] },
+      "possibilidades": { "contar": "segmentos", "classes": ["anteriores"] }
+    },
+    {
+      "processo": "posteriorizacao_palatal",
+      "quando": {
+        "tipo": "substituicao",
+        "esperado": ["fricativas_alveolares"],
+        "produzido": ["fricativas_palatais"]
+      },
+      "possibilidades": { "contar": "segmentos", "classes": ["fricativas_alveolares"] }
+    },
+    {
+      "processo": "frontalizacao_velares",
+      "quando": { "tipo": "substituicao", "esperado": ["velares"], "produzido": ["anteriores"] },
+      "possibilidades": { "contar": "segmentos", "classes": ["velares"] }
+    },
+    {
+      "processo": "frontalizacao_palatal",
+      "quando": {
+        "tipo": "substituicao",
+        "esperado": ["fricativas_palatais"],
+        "produzido": ["fricativas_alveolares"]
+      },
+      "possibilidades": { "contar": "segmentos", "classes": ["fricativas_palatais"] }
+    },
+    {
+      "processo": "simplificacao_liquida",
+      "descricao": "Líquida substituída por outra líquida ou semivogal (em qualquer posição).",
+      "quando": {
+        "tipo": "substituicao",
+        "esperado": ["liquidas"],
+        "produzido": ["liquidas", "semivogais"]
+      },
+      "possibilidades": { "contar": "segmentos", "classes": ["liquidas"] }
+    },
+    {
+      "processo": "simplificacao_liquida",
+      "descricao": "Omissão de líquida em onset simples (no encontro e na coda valem outros processos).",
+      "quando": {
+        "tipo": "omissao",
+        "esperado": ["liquidas"],
+        "posicoes": ["onset_inicial", "onset_medial"],
+        "emEncontro": false
+      }
+    },
+    {
+      "processo": "simplificacao_encontro_consonantal",
+      "descricao": "Omissão de um elemento do onset complexo.",
+      "quando": { "tipo": "omissao", "emEncontro": true },
+      "possibilidades": { "contar": "encontros" }
+    },
+    {
+      "processo": "simplificacao_encontro_consonantal",
+      "descricao": "Vogal inserida entre os elementos do encontro (epêntese: prato > parato).",
+      "quando": { "tipo": "acrescimo", "condicao": "epentese_em_encontro" }
+    },
+    {
+      "processo": "simplificacao_consoante_final",
+      "descricao": "Omissão de consoante em coda.",
+      "quando": {
+        "tipo": "omissao",
+        "esperado": ["consoantes"],
+        "posicoes": ["coda_medial", "coda_final"]
+      },
+      "possibilidades": {
+        "contar": "segmentos",
+        "classes": ["consoantes"],
+        "posicoes": ["coda_medial", "coda_final"]
+      }
+    },
+    {
+      "processo": "sonorizacao_plosivas",
+      "quando": {
+        "tipo": "substituicao",
+        "esperado": ["plosivas_surdas"],
+        "produzido": ["obstruintes_sonoras"]
+      },
+      "possibilidades": { "contar": "segmentos", "classes": ["plosivas_surdas"] }
+    },
+    {
+      "processo": "sonorizacao_fricativas",
+      "quando": {
+        "tipo": "substituicao",
+        "esperado": ["fricativas_surdas"],
+        "produzido": ["obstruintes_sonoras"]
+      },
+      "possibilidades": { "contar": "segmentos", "classes": ["fricativas_surdas"] }
+    },
+    {
+      "processo": "ensurdecimento_plosivas",
+      "quando": {
+        "tipo": "substituicao",
+        "esperado": ["plosivas_sonoras"],
+        "produzido": ["obstruintes_surdas"]
+      },
+      "possibilidades": { "contar": "segmentos", "classes": ["plosivas_sonoras"] }
+    },
+    {
+      "processo": "ensurdecimento_fricativas",
+      "quando": {
+        "tipo": "substituicao",
+        "esperado": ["fricativas_sonoras"],
+        "produzido": ["obstruintes_surdas"]
+      },
+      "possibilidades": { "contar": "segmentos", "classes": ["fricativas_sonoras"] }
+    }
+  ]
+}

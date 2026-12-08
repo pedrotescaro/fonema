@@ -1,0 +1,17 @@
+{
+  "project_info": {
+    "project_number": "123456789012",
+    "project_id": "demo-fono",
+    "storage_bucket": "demo-fono.appspot.com"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:123456789012:android:c369c26fc47c12e4823b53c9",
+        "android_client_info": { "package_name": "br.com.fonema.app" }
+      },
+      "api_key": [{ "current_key": "AIzaSyDemoFonemaEmulatorOnly000000000000" }]
+    }
+  ],
+  "configuration_version": "1"
+}

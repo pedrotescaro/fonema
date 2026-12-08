@@ -1,0 +1,39 @@
+node_modules/
+dist/
+lib/
+coverage/
+.turbo/
+*.log
+*.tsbuildinfo
+.agents/skills/
+.env
+.env.*
+!.env.example
+
+# Firebase
+.firebase/
+firebase/emulator-data/
+firebase-debug*.log
+firestore-debug.log
+ui-debug.log
+database-debug.log
+pubsub-debug.log
+service-account*.json
+apps/tablet/google-services.json
+
+# Python
+__pycache__/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Expo / React Native
+.expo/
+android/
+ios/
+*.apk
+*.aab
+
+.DS_Store
+Thumbs.db

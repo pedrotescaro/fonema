@@ -1,0 +1,51 @@
+{
+  "expo": {
+    "name": "Fonema",
+    "slug": "fonema",
+    "version": "0.5.1",
+    "platforms": ["android"],
+    "orientation": "portrait",
+    "scheme": "fonema",
+    "primaryColor": "#141414",
+    "icon": "./assets/icon.png",
+    "android": {
+      "package": "br.com.fonema.app",
+      "versionCode": 6,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "monochromeImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#FFFFFF"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "@react-native-firebase/app",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Permitir que o Fonema grave as palavras da avaliação.",
+          "enableBackgroundRecording": false,
+          "enableBackgroundPlayback": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/adaptive-icon.png",
+          "imageWidth": 180,
+          "backgroundColor": "#FFFFFF"
+        }
+      ],
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "@expo-google-fonts/comfortaa/700Bold/Comfortaa_700Bold.ttf",
+            "@expo-google-fonts/inter/400Regular/Inter_400Regular.ttf",
+            "@expo-google-fonts/inter/600SemiBold/Inter_600SemiBold.ttf"
+          ]
+        }
+      ]
+    ]
+  }
+}

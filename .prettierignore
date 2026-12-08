@@ -1,0 +1,10 @@
+node_modules
+dist
+lib
+coverage
+.turbo
+pnpm-lock.yaml
+.agents/skills/
+emulator-data
+services/analise/.venv
+*.log

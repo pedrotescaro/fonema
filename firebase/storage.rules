@@ -1,0 +1,78 @@
+rules_version = '2';
+
+// Estrutura:
+//   audios/{profissionalId}/{avaliacaoId}/{itemId}.wav           áudio de cada palavra
+//   consentimentos/{profissionalId}/{pacienteId}/{id}.(pdf|jpg|png)  termo digitalizado
+//   testes/{testeId}/{itemId}.png                                  figura do item
+// Exclusões de áudios e termos só pela Cloud Function de exclusão completa (Admin SDK).
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function ehProfissional() {
+      return request.auth != null
+        && request.auth.token.get('role', '') in ['profissional', 'admin'];
+    }
+
+    function ehAdmin() {
+      return request.auth != null && request.auth.token.get('role', '') == 'admin';
+    }
+
+    function ehDono(profissionalId) {
+      return ehProfissional() && request.auth.uid == profissionalId;
+    }
+
+    function pacienteDisponivel(pacienteId) {
+      return !firestore.exists(/databases/(default)/documents/exclusoesPacientes/$(pacienteId));
+    }
+
+    function avaliacaoGravavel(profissionalId, avaliacaoId) {
+      let avaliacao = firestore.get(/databases/(default)/documents/avaliacoes/$(avaliacaoId)).data;
+      return avaliacao.profissionalId == profissionalId
+        && avaliacao.status in ['em_andamento', 'aguardando_analise']
+        && pacienteDisponivel(avaliacao.pacienteId);
+    }
+
+    match /audios/{profissionalId}/{avaliacaoId}/{arquivo} {
+      allow read: if ehDono(profissionalId);
+
+      // Regravar substitui o arquivo (update).
+      allow create, update: if ehDono(profissionalId)
+        && avaliacaoGravavel(profissionalId, avaliacaoId)
+        && arquivo.matches('^[A-Za-z0-9_-]+[.]wav$')
+        && request.resource.size > 44
+        && request.resource.size < 20 * 1024 * 1024
+        && request.resource.contentType in ['audio/wav', 'audio/x-wav', 'audio/wave'];
+
+      allow delete: if false;
+    }
+
+    match /consentimentos/{profissionalId}/{pacienteId}/{arquivo} {
+      allow read: if ehDono(profissionalId);
+
+      allow create: if ehDono(profissionalId)
+        && firestore.get(/databases/(default)/documents/pacientes/$(pacienteId)).data.profissionalId == profissionalId
+        && pacienteDisponivel(pacienteId)
+        && arquivo.matches('^[A-Za-z0-9_-]+[.](pdf|jpg|png)$')
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType in ['application/pdf', 'image/jpeg', 'image/png'];
+
+      allow update, delete: if false;
+    }
+
+    match /testes/{testeId}/{arquivo} {
+      allow read: if ehProfissional();
+
+      allow create, update: if ehAdmin()
+        && arquivo.matches('^[A-Za-z0-9_-]+[.]png$')
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType == 'image/png';
+
+      allow delete: if ehAdmin();
+    }
+
+    match /{todoOResto=**} {
+      allow read, write: if false;
+    }
+  }
+}

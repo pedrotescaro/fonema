@@ -1,0 +1,356 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  getDocFromServer,
+  getDocsFromServer,
+  getDocsFromCache,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  waitForPendingWrites,
+  writeBatch,
+} from '@react-native-firebase/firestore';
+import { putFile, ref, writeToFile } from '@react-native-firebase/storage';
+import {
+  avaliacaoDadosSchema,
+  caminhos,
+  consentimentoDadosSchema,
+  FORMATO_AUDIO,
+  idadeEmMeses,
+  itemTesteSchema,
+  pacienteDadosSchema,
+  respostaDadosSchema,
+  type ComId,
+  type Paciente,
+} from '@fono/shared';
+import { Directory, File, Paths } from 'expo-file-system';
+import { createMMKV } from 'react-native-mmkv';
+import { create } from 'zustand';
+import { auth, converter, db, storage, emulador } from './firebase';
+import { atrasoTentativa, sincronizarAplicacao, type Aplicacao, type Gravação } from './fila';
+
+const arquivos = new Directory(Paths.document, 'fonema');
+const figuras = new Directory(arquivos, 'figuras');
+const gravacoes = new Directory(arquivos, 'gravacoes');
+const operacoes = createMMKV({ id: 'fonema-fila' });
+let executando = false;
+
+export const useEnvio = create<{ fase: 'parado' | 'enviando' | 'pendente'; versao: number }>(
+  () => ({ fase: 'parado', versao: 0 }),
+);
+
+function pasta(directory: Directory) {
+  directory.create({ intermediates: true, idempotent: true });
+}
+
+function atualizarLista() {
+  useEnvio.setState((s) => ({ versao: s.versao + 1 }));
+}
+
+export function listarAplicacoes(uid: string): Aplicacao[] {
+  return operacoes
+    .getAllKeys()
+    .filter((chave) => chave.startsWith(`${uid}:`))
+    .flatMap((chave) => {
+      const value = operacoes.getString(chave);
+      if (!value) return [];
+      try {
+        return [JSON.parse(value) as Aplicacao];
+      } catch {
+        return [];
+      }
+    });
+}
+
+export function salvarAplicacao(a: Aplicacao) {
+  operacoes.set(`${a.uid}:${a.id}`, JSON.stringify(a));
+  atualizarLista();
+}
+
+function descartarArquivo(uri: string) {
+  const f = new File(uri);
+  if (f.exists) f.delete();
+}
+
+function garantirSessao(uid: string) {
+  if (auth.currentUser?.uid !== uid) throw new Error('A sessão profissional mudou.');
+}
+
+async function preparar(a: Aplicacao) {
+  garantirSessao(a.uid);
+  await waitForPendingWrites(db);
+  const documento = doc(db, 'avaliacoes', a.id);
+  const existente = await getDocFromServer(documento).catch((erro: unknown) => {
+    if (
+      typeof erro === 'object' &&
+      erro &&
+      'code' in erro &&
+      String(erro.code).endsWith('permission-denied')
+    )
+      return undefined;
+    throw erro;
+  });
+  if (existente?.exists()) {
+    const status: unknown = existente.get('status');
+    if (status === 'em_revisao' || status === 'concluida') return 'sincronizada' as const;
+    if (status === 'aguardando_analise') return 'enviar' as const;
+  } else {
+    const dados = avaliacaoDadosSchema.parse({
+      pacienteId: a.pacienteId,
+      profissionalId: a.uid,
+      testeId: a.testeId,
+      itensSelecionados: a.itens.map((item) => item.id),
+      consentimentoId: a.consentimentoId,
+      idadeNaAvaliacaoMeses: a.idade,
+      status: 'em_andamento',
+      aplicadaEm: Timestamp.fromMillis(a.iniciada),
+    });
+    await setDoc(documento, { ...dados, resumo: null });
+  }
+  await updateDoc(documento, { status: 'aguardando_analise' });
+  return 'enviar' as const;
+}
+
+async function enviar(a: Aplicacao, gravacao: Gravação) {
+  garantirSessao(a.uid);
+  const lote = writeBatch(db);
+  const audioPath = gravacao.arquivo ? caminhos.audio(a.uid, a.id, gravacao.itemId) : null;
+  if (audioPath && gravacao.arquivo) {
+    if (emulador) {
+      await putFile(ref(storage, audioPath), gravacao.arquivo.replace(/^file:\/\//u, ''), {
+        contentType: FORMATO_AUDIO.contentType,
+      });
+    } else {
+      const dados = await new File(gravacao.arquivo).base64();
+      const total = Math.ceil(dados.length / 500000);
+      if (total > 3) throw new Error('A gravação ultrapassou o limite de 30 segundos.');
+      for (let i = 0; i < total; i++)
+        lote.set(doc(db, 'avaliacoes', a.id, 'audios', gravacao.itemId, 'blocos', String(i)), {
+          dados: dados.slice(i * 500000, (i + 1) * 500000),
+          total,
+        });
+    }
+  }
+  garantirSessao(a.uid);
+  const dados = respostaDadosSchema.parse({
+    profissionalId: a.uid,
+    audioPath,
+    pulado: gravacao.pulado,
+    anotacaoFono: gravacao.anotacao,
+    transcricaoSugerida: null,
+    confianca: null,
+    transcricaoFinal: null,
+    revisado: false,
+    analiseStatus: 'pendente',
+    ocorrencias: [],
+  });
+  lote.set(doc(db, 'avaliacoes', a.id, 'respostas', gravacao.itemId), {
+    ...dados,
+    atualizadoEm: serverTimestamp(),
+  });
+  await lote.commit();
+}
+
+export function observarEnvio(uid: string, conectado: boolean) {
+  if (!conectado) return () => undefined;
+  let ativo = true;
+  let tentativa = 0;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+
+  async function sincronizar() {
+    if (!ativo) return;
+    const a = listarAplicacoes(uid).find((item) => item.finalizada);
+    if (a && !executando) {
+      executando = true;
+      useEnvio.setState({ fase: 'enviando' });
+      try {
+        await sincronizarAplicacao(a, {
+          preparar,
+          enviar,
+          marcar: salvarAplicacao,
+          concluir: async (job) => {
+            garantirSessao(job.uid);
+            await updateDoc(doc(db, 'avaliacoes', job.id), { status: 'em_revisao' });
+          },
+        });
+        for (const r of Object.values(a.respostas)) if (r.arquivo) descartarArquivo(r.arquivo);
+        operacoes.remove(`${uid}:${a.id}`);
+        atualizarLista();
+        tentativa = 0;
+        useEnvio.setState({ fase: 'parado' });
+      } catch {
+        tentativa++;
+        useEnvio.setState({ fase: 'pendente' });
+      } finally {
+        executando = false;
+      }
+    }
+    if (continuaAtivo())
+      timeout = setTimeout(() => {
+        void sincronizar();
+      }, atrasoTentativa(tentativa));
+  }
+  function continuaAtivo() {
+    return ativo;
+  }
+  void sincronizar();
+  return () => {
+    ativo = false;
+    if (timeout) clearTimeout(timeout);
+  };
+}
+
+export function criarPaciente(dados: unknown) {
+  const paciente = pacienteDadosSchema.parse(dados);
+  if (new Date(`${paciente.dataNascimento}T00:00:00`).getTime() > Date.now())
+    throw new Error('Data de nascimento futura.');
+  const docRef = doc(collection(db, 'pacientes'));
+  return setDoc(docRef, { ...paciente, criadoEm: serverTimestamp() });
+}
+
+export async function registrarConsentimento(pacienteId: string, uid: string, aceitoPor: string) {
+  const dados = consentimentoDadosSchema.parse({
+    profissionalId: uid,
+    versaoTermo: 'registro-v1',
+    aceitoPor,
+    arquivoPath: null,
+  });
+  const refDoc = doc(collection(db, 'pacientes', pacienteId, 'consentimentos'));
+  await setDoc(refDoc, { ...dados, aceitoEm: serverTimestamp() });
+  return refDoc.id;
+}
+
+export async function prepararAplicacao(
+  testeId: string,
+  paciente: ComId<Paciente>,
+  consentimentoId: string,
+  conectado: boolean,
+  quantidade: number,
+) {
+  const consulta = query(
+    collection(db, 'testes', testeId, 'itens').withConverter(converter(itemTesteSchema)),
+    orderBy('ordem'),
+  );
+  const { docs } = await (conectado ? getDocsFromServer(consulta) : getDocsFromCache(consulta));
+  if (!Number.isInteger(quantidade) || quantidade < 1 || quantidade > docs.length)
+    throw new Error('Escolha uma quantidade de figuras disponível neste catálogo.');
+  const idade = idadeEmMeses(paciente.dataNascimento);
+  if (idade > 216) throw new Error('A idade deste paciente excede o limite do cadastro infantil.');
+  pasta(figuras);
+  const itens: Aplicacao['itens'] = [];
+  for (const item of docs.slice(0, quantidade).map((d) => d.data())) {
+    const arquivo = new File(
+      figuras,
+      `${encodeURIComponent(testeId)}-${encodeURIComponent(item.id)}.png`,
+    );
+    if (!arquivo.exists || !arquivo.size) {
+      if (!conectado)
+        throw new Error('Conecte-se para baixar todas as figuras antes da aplicação.');
+      const parcial = new File(figuras, `${arquivo.name}.download`);
+      descartarArquivo(parcial.uri);
+      if (emulador) {
+        await writeToFile(ref(storage, item.imagemPath), parcial.uri.replace(/^file:\/\//u, ''));
+      } else {
+        const figura = await getDoc(doc(db, 'figuras', item.id));
+        const base64: unknown = figura.get('dados');
+        if (typeof base64 !== 'string') throw new Error('Figura indisponível. Tente novamente.');
+        parcial.create();
+        parcial.write(base64, { encoding: 'base64' });
+      }
+      await parcial.move(arquivo);
+    }
+    itens.push({ id: item.id, imagem: arquivo.uri });
+  }
+  const aplicacao: Aplicacao = {
+    id: doc(collection(db, 'avaliacoes')).id,
+    uid: paciente.profissionalId,
+    testeId,
+    consentimentoId,
+    pacienteId: paciente.id,
+    idade,
+    iniciada: Date.now(),
+    itens,
+    respostas: {},
+    enviados: [],
+    finalizada: false,
+  };
+  salvarAplicacao(aplicacao);
+  return aplicacao;
+}
+
+export async function prepararPerfil() {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Entre novamente.');
+  const perfil = doc(db, 'profissionais', user.uid);
+  if (!(await getDoc(perfil)).exists())
+    await setDoc(perfil, {
+      nome: user.displayName?.trim().slice(0, 120) || 'Profissional',
+      registroCrfa: '',
+      criadoEm: serverTimestamp(),
+    });
+}
+
+export async function baixarAudio(avaliacaoId: string, itemId: string) {
+  pasta(gravacoes);
+  const arquivo = new File(gravacoes, `revisao-${avaliacaoId}-${itemId}.wav`);
+  if (arquivo.exists && arquivo.size > 44) return arquivo.uri;
+  const parcial = new File(gravacoes, `revisao-${avaliacaoId}-${itemId}.download`);
+  descartarArquivo(parcial.uri);
+  if (emulador) {
+    await writeToFile(
+      ref(storage, caminhos.audio(auth.currentUser?.uid ?? '', avaliacaoId, itemId)),
+      parcial.uri.replace(/^file:\/\//u, ''),
+    );
+    await parcial.move(arquivo);
+    return arquivo.uri;
+  }
+  const blocos = await getDocs(
+    collection(db, 'avaliacoes', avaliacaoId, 'audios', itemId, 'blocos'),
+  );
+  const partes = blocos.docs.sort((a, b) => Number(a.id) - Number(b.id));
+  if (
+    !partes.length ||
+    partes.some(
+      (bloco, indice) =>
+        bloco.id !== String(indice) ||
+        bloco.get('total') !== partes.length ||
+        typeof bloco.get('dados') !== 'string',
+    )
+  )
+    throw new Error('Áudio incompleto. Aguarde a sincronização.');
+  parcial.create();
+  parcial.write(partes.map((b) => String(b.get('dados'))).join(''), { encoding: 'base64' });
+  await parcial.move(arquivo);
+  return arquivo.uri;
+}
+
+export function gravarResposta(
+  a: Aplicacao,
+  itemId: string,
+  anotacao: string,
+  bytes: Uint8Array | null,
+) {
+  const anterior = a.respostas[itemId]?.arquivo;
+  let novo: File | undefined;
+  if (bytes) {
+    pasta(gravacoes);
+    novo = new File(gravacoes, `${a.id}-${itemId}-${Date.now()}.wav`);
+    novo.create();
+    novo.write(bytes);
+  }
+  const resposta = {
+    itemId,
+    anotacao: anotacao.trim() || null,
+    arquivo: novo?.uri ?? null,
+    pulado: !novo,
+  };
+  const atual = { ...a, respostas: { ...a.respostas, [itemId]: resposta } };
+  salvarAplicacao(atual);
+  if (anterior && anterior !== novo?.uri) descartarArquivo(anterior);
+  return atual;
+}

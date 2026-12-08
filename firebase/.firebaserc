@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "demo-fono",
+    "prod": "fonema-16471"
+  }
+}

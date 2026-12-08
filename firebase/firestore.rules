@@ -1,0 +1,332 @@
+rules_version = '2';
+
+// Princípios:
+// - Cada profissional só acessa os próprios pacientes, avaliações, respostas e consentimentos.
+// - Campos calculados no servidor (resumo, transcricaoSugerida, confianca) só são gravados
+//   pelas Cloud Functions / serviço de análise (Admin SDK, que ignora estas regras).
+// - Exclusões de dados clínicos só pela função callable de exclusão completa.
+// - Os limites espelham packages/shared/src/constantes.ts (LIMITES).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Autenticação e papéis ----------
+
+    function ehProfissional() {
+      return request.auth != null
+        && (request.auth.token.get('role', '') in ['profissional', 'admin']
+            || exists(/databases/$(database)/documents/profissionais/$(request.auth.uid)));
+    }
+
+    function ehAdmin() {
+      return request.auth != null && request.auth.token.get('role', '') == 'admin';
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    // ---------- Utilitários ----------
+
+    function novo() {
+      return request.resource.data;
+    }
+
+    function camposAlterados() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    function ehTexto(v, min, max) {
+      return v is string && v.size() >= min && v.size() <= max;
+    }
+
+    function ehTextoOuNulo(v, max) {
+      return v == null || (v is string && v.size() <= max);
+    }
+
+    function ehDataIso(v) {
+      return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function temExatamente(d, campos) {
+      return d.keys().hasAll(campos) && d.keys().hasOnly(campos);
+    }
+
+    function docPaciente(pacienteId) {
+      return /databases/$(database)/documents/pacientes/$(pacienteId);
+    }
+
+    function docAvaliacao(avaliacaoId) {
+      return /databases/$(database)/documents/avaliacoes/$(avaliacaoId);
+    }
+
+    function ativoParaEscrita(pacienteId) {
+      return !exists(/databases/$(database)/documents/exclusoesPacientes/$(pacienteId));
+    }
+
+    // Leitura: estado atual. Escrita: estado após a gravação (cobre criações no mesmo lote,
+    // comuns quando o tablet sincroniza depois de trabalhar offline).
+    function donoDoPaciente(pacienteId) {
+      return get(docPaciente(pacienteId)).data.profissionalId == uid();
+    }
+
+    function donoDoPacienteApos(pacienteId) {
+      return existsAfter(docPaciente(pacienteId))
+        && getAfter(docPaciente(pacienteId)).data.profissionalId == uid();
+    }
+
+    function donoDaAvaliacao(avaliacaoId) {
+      return get(docAvaliacao(avaliacaoId)).data.profissionalId == uid();
+    }
+
+    // ---------- profissionais/{uid} ----------
+    // Perfil próprio criado no primeiro acesso ou pela função de cadastro.
+
+    match /profissionais/{profissionalId} {
+      allow read: if request.auth != null && uid() == profissionalId;
+
+      allow create: if request.auth != null && uid() == profissionalId
+        && request.auth.token.get('email', '') != ''
+        && temExatamente(novo(), ['nome', 'registroCrfa', 'criadoEm'])
+        && ehTexto(novo().nome, 1, 120)
+        && ehTexto(novo().registroCrfa, 0, 30)
+        && novo().criadoEm == request.time;
+
+      allow update: if ehProfissional() && uid() == profissionalId
+        && camposAlterados().hasOnly(['nome', 'registroCrfa'])
+        && ehTexto(novo().nome, 1, 120)
+        && ehTexto(novo().registroCrfa, 0, 30);
+
+      allow delete: if false;
+    }
+
+    // ---------- pacientes/{pacienteId} ----------
+
+    function pacienteValido(d) {
+      return temExatamente(d, ['profissionalId', 'apelido', 'dataNascimento',
+                               'responsavelNome', 'responsavelContato', 'criadoEm'])
+        && ehTexto(d.apelido, 1, 60)
+        && ehDataIso(d.dataNascimento)
+        && ehTexto(d.responsavelNome, 1, 120)
+        && ehTexto(d.responsavelContato, 1, 120)
+        && d.criadoEm is timestamp;
+    }
+
+    match /pacientes/{pacienteId} {
+      allow read: if ehProfissional() && resource.data.profissionalId == uid();
+
+      allow create: if ehProfissional()
+        && ativoParaEscrita(pacienteId)
+        && novo().profissionalId == uid()
+        && pacienteValido(novo())
+        && novo().criadoEm == request.time;
+
+      allow update: if ehProfissional()
+        && resource.data.profissionalId == uid()
+        && ativoParaEscrita(pacienteId)
+        && pacienteValido(novo())
+        && !camposAlterados().hasAny(['profissionalId', 'criadoEm']);
+
+      allow delete: if false;
+
+      // ---------- consentimentos ----------
+      // Registro de prova: imutável, exceto para anexar o termo digitalizado uma única vez.
+
+      match /consentimentos/{consentimentoId} {
+        function caminhoArquivoValido(caminho) {
+          return caminho == null
+            || (caminho is string && caminho.matches(
+                 '^consentimentos/' + uid() + '/' + pacienteId + '/' + consentimentoId
+                 + '[.](pdf|jpg|png)$'));
+        }
+
+        allow read: if ehProfissional() && donoDoPaciente(pacienteId);
+
+        allow create: if ehProfissional()
+          && ativoParaEscrita(pacienteId)
+          && donoDoPacienteApos(pacienteId)
+          && temExatamente(novo(), ['profissionalId', 'versaoTermo', 'aceitoPor',
+                                    'aceitoEm', 'arquivoPath'])
+          && novo().profissionalId == uid()
+          && ehTexto(novo().versaoTermo, 1, 30)
+          && ehTexto(novo().aceitoPor, 1, 120)
+          && novo().aceitoEm == request.time
+          && caminhoArquivoValido(novo().arquivoPath);
+
+        allow update: if ehProfissional()
+          && resource.data.profissionalId == uid()
+          && ativoParaEscrita(pacienteId)
+          && resource.data.arquivoPath == null
+          && camposAlterados().hasOnly(['arquivoPath'])
+          && novo().arquivoPath != null
+          && caminhoArquivoValido(novo().arquivoPath);
+
+        allow delete: if false;
+
+      }
+
+
+    }
+
+    // ---------- testes e itens (catálogo, mantido pelo admin) ----------
+
+    function testeValido(d) {
+      return temExatamente(d, ['nome', 'versao', 'descricao', 'ativo'])
+        && ehTexto(d.nome, 1, 120)
+        && ehTexto(d.versao, 1, 30)
+        && ehTexto(d.descricao, 0, 2000)
+        && d.ativo is bool;
+    }
+
+    function itemValido(d, testeId, itemId) {
+      return temExatamente(d, ['ordem', 'palavra', 'transcricaoEsperada', 'imagemPath',
+                               'estruturasAvaliadas'])
+        && d.ordem is int && d.ordem >= 1
+        && ehTexto(d.palavra, 1, 60)
+        && ehTexto(d.transcricaoEsperada, 1, 64)
+        && d.imagemPath == 'testes/' + testeId + '/' + itemId + '.png'
+        && d.estruturasAvaliadas is list;
+    }
+
+    match /testes/{testeId} {
+      allow read: if ehProfissional();
+      allow create, update: if ehAdmin() && testeValido(novo());
+      // Testes usados em avaliações não são apagados: desative com "ativo: false".
+      allow delete: if false;
+
+      match /itens/{itemId} {
+        allow read: if ehProfissional();
+        allow create, update: if ehAdmin() && itemValido(novo(), testeId, itemId);
+        allow delete: if false;
+      }
+    }
+
+    // ---------- avaliacoes/{avaliacaoId} ----------
+
+    match /avaliacoes/{avaliacaoId} {
+      allow read: if ehProfissional() && resource.data.profissionalId == uid();
+
+      // Exige consentimento registrado do paciente antes da avaliação (LGPD).
+      allow create: if ehProfissional()
+        && temExatamente(novo(), novo().keys().hasAny(['itensSelecionados'])
+            ? ['pacienteId', 'profissionalId', 'testeId', 'consentimentoId',
+               'idadeNaAvaliacaoMeses', 'status', 'aplicadaEm', 'resumo', 'itensSelecionados']
+            : ['pacienteId', 'profissionalId', 'testeId', 'consentimentoId',
+               'idadeNaAvaliacaoMeses', 'status', 'aplicadaEm', 'resumo'])
+        && (!novo().keys().hasAny(['itensSelecionados'])
+          || (novo().itensSelecionados is list
+            && novo().itensSelecionados.size() >= 1
+            && novo().itensSelecionados.size() <= 100
+            && novo().itensSelecionados.toSet().size() == novo().itensSelecionados.size()))
+        && novo().profissionalId == uid()
+        && donoDoPacienteApos(novo().pacienteId)
+        && ativoParaEscrita(novo().pacienteId)
+        && existsAfter(/databases/$(database)/documents/pacientes/$(novo().pacienteId)/consentimentos/$(novo().consentimentoId))
+        && exists(/databases/$(database)/documents/testes/$(novo().testeId))
+        && novo().idadeNaAvaliacaoMeses is int
+        && novo().idadeNaAvaliacaoMeses >= 0
+        && novo().idadeNaAvaliacaoMeses <= 216
+        && novo().status == 'em_andamento'
+        && novo().aplicadaEm is timestamp
+        && novo().aplicadaEm <= request.time + duration.value(1, 'h')
+        && novo().resumo == null;
+
+      allow update: if ehProfissional()
+        && resource.data.profissionalId == uid()
+        && ativoParaEscrita(resource.data.pacienteId)
+        && camposAlterados().hasOnly(['status'])
+        && ((resource.data.status == 'em_andamento' && novo().status == 'aguardando_analise')
+            || (resource.data.status == 'aguardando_analise' && novo().status == 'em_revisao'));
+
+      allow delete: if false;
+
+      // ---------- respostas/{itemId} (ID da resposta = ID do item) ----------
+
+      match /respostas/{itemId} {
+        function podeAplicar() {
+          let avaliacao = getAfter(docAvaliacao(avaliacaoId)).data;
+          return avaliacao.profissionalId == uid()
+            && (!avaliacao.keys().hasAny(['itensSelecionados']) || itemId in avaliacao.itensSelecionados)
+            && ativoParaEscrita(avaliacao.pacienteId)
+            && avaliacao.status in ['em_andamento', 'aguardando_analise'];
+        }
+
+        function respostaValida(d) {
+          return temExatamente(d, ['profissionalId', 'audioPath', 'pulado', 'anotacaoFono',
+                                   'transcricaoSugerida', 'confianca', 'transcricaoFinal',
+                                   'revisado', 'analiseStatus', 'ocorrencias', 'atualizadoEm'])
+            && d.profissionalId == uid()
+            && (d.audioPath == null
+                || d.audioPath == 'audios/' + uid() + '/' + avaliacaoId + '/' + itemId + '.wav')
+            && d.pulado is bool
+            && d.revisado is bool
+            && ehTextoOuNulo(d.anotacaoFono, 500)
+            && ehTextoOuNulo(d.transcricaoSugerida, 64)
+            && (d.confianca == null || (d.confianca is number && d.confianca >= 0 && d.confianca <= 1))
+            && ehTextoOuNulo(d.transcricaoFinal, 64)
+            && d.analiseStatus in ['pendente', 'processando', 'concluida', 'erro']
+            && d.ocorrencias is list && d.ocorrencias.size() <= 50
+            && d.atualizadoEm == request.time;
+        }
+
+        allow read: if ehProfissional() && donoDaAvaliacao(avaliacaoId);
+
+        allow create: if ehProfissional()
+          && podeAplicar()
+          && exists(/databases/$(database)/documents/testes/$(getAfter(docAvaliacao(avaliacaoId)).data.testeId)/itens/$(itemId))
+          && respostaValida(novo())
+          && novo().analiseStatus == 'pendente'
+          && novo().transcricaoSugerida == null
+          && novo().confianca == null
+          && novo().transcricaoFinal == null
+          && novo().revisado == false
+          && novo().ocorrencias.size() == 0;
+
+        // O cliente pode reenviar o áudio (volta a análise para "pendente"),
+        // mas não grava transcrição sugerida nem confiança.
+        allow update: if ehProfissional()
+          && resource.data.profissionalId == uid()
+          && podeAplicar()
+          && respostaValida(novo())
+          && !camposAlterados().hasAny(['profissionalId', 'transcricaoSugerida', 'confianca',
+                                       'transcricaoFinal', 'revisado', 'ocorrencias'])
+          && (novo().analiseStatus == resource.data.analiseStatus
+              || novo().analiseStatus == 'pendente');
+
+        // Revisão manual pelo dono, com resultados automáticos preservados.
+        allow update: if ehProfissional() && donoDaAvaliacao(avaliacaoId)
+          && ativoParaEscrita(get(docAvaliacao(avaliacaoId)).data.pacienteId)
+          && get(docAvaliacao(avaliacaoId)).data.status == 'em_revisao'
+          && respostaValida(novo())
+          && camposAlterados().hasOnly(['transcricaoFinal', 'anotacaoFono', 'revisado', 'atualizadoEm'])
+          && !resource.data.pulado
+          && ehTexto(novo().transcricaoFinal, 1, 64)
+          && novo().revisado == true;
+
+        allow delete: if false;
+      }
+       // WAV dividido em blocos menores que o limite de documento do Firestore.
+      match /audios/{itemId}/blocos/{bloco} {
+        allow read: if ehProfissional() && donoDaAvaliacao(avaliacaoId);
+        allow create, update: if ehProfissional() && donoDaAvaliacao(avaliacaoId)
+          && ativoParaEscrita(get(docAvaliacao(avaliacaoId)).data.pacienteId)
+          && get(docAvaliacao(avaliacaoId)).data.status in ['em_andamento', 'aguardando_analise']
+          && bloco in ['0', '1', '2']
+          && temExatamente(novo(), ['dados', 'total'])
+          && novo().dados is string && novo().dados.size() > 0 && novo().dados.size() <= 500000
+          && novo().total is int && novo().total >= 1 && novo().total <= 3;
+      }
+   }
+
+    // ---------- config (processos, normas de idade) ----------
+
+    match /config/{docId} {
+      allow read: if ehProfissional();
+      allow write: if ehAdmin();
+    }
+    match /figuras/{itemId} {
+      allow read: if ehProfissional();
+      allow write: if false;
+    }
+  }
+}
