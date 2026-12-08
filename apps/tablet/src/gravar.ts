@@ -1,5 +1,6 @@
 import { requestRecordingPermissionsAsync, useAudioStream } from 'expo-audio';
 import { useEffect, useRef, useState } from 'react';
+import type { Chave } from './i18n-textos';
 
 const taxa = 16_000;
 const duracaoMaxima = 30_000;
@@ -45,10 +46,10 @@ export function codificarWav(blocos: Int16Array[], frequencia: number) {
 
 export function useGravacao(
   aoFinalizar: (wav: Uint8Array) => void,
-  aoFalhar: (erro: string) => void,
+  aoFalhar: (erro: Chave) => void,
 ) {
   const [nivel, setNivel] = useState(0);
-  const [alerta, setAlerta] = useState('');
+  const [alerta, setAlerta] = useState<Chave | null>(null);
   const dados = useRef<{
     blocos: Int16Array[];
     frequencia: number;
@@ -100,16 +101,15 @@ export function useGravacao(
     stream.stop();
     setNivel(0);
     if (gravacao.amostras < gravacao.frequencia / 8 || !gravacao.amostras) {
-      aoFalhar('Gravação muito curta. Grave novamente.');
+      aoFalhar('grav.curta');
       return;
     }
-    if (gravacao.pico < 0.025) setAlerta('Áudio baixo. Aproxime o microfone ou grave novamente.');
-    else if (gravacao.saturadas / gravacao.amostras > 0.012)
-      setAlerta('O áudio saturou. Reduza o volume ao redor ou grave novamente.');
+    if (gravacao.pico < 0.025) setAlerta('grav.baixo');
+    else if (gravacao.saturadas / gravacao.amostras > 0.012) setAlerta('grav.saturou');
     try {
       aoFinalizar(codificarWav(gravacao.blocos, gravacao.frequencia));
     } catch {
-      aoFalhar('Não foi possível salvar o áudio neste aparelho.');
+      aoFalhar('grav.salvar');
     }
   }
 
@@ -117,17 +117,17 @@ export function useGravacao(
     if (dados.current) return;
     const permissao = await requestRecordingPermissionsAsync();
     if (!permissao.granted) {
-      aoFalhar('Permita o acesso ao microfone nas configurações do Android.');
+      aoFalhar('grav.permissao');
       return;
     }
-    setAlerta('');
+    setAlerta(null);
     dados.current = { blocos: [], frequencia: taxa, pico: 0, saturadas: 0, amostras: 0 };
     try {
       await stream.start();
       temporizador.current = setTimeout(parar, duracaoMaxima);
     } catch {
       dados.current = null;
-      aoFalhar('Não foi possível iniciar o microfone.');
+      aoFalhar('grav.microfone');
     }
   }
   return { iniciar, parar, isStreaming, nivel, alerta };

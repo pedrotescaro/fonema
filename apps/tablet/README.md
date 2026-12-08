@@ -22,6 +22,53 @@ O dono da avaliação é validado nas regras de leitura e escrita. A fila só
 descarta o arquivo local após confirmar o envio de todas as respostas.
 A interpretação e a transcrição nesta versão são feitas pelo profissional.
 
+## Versão 0.6
+
+- **Apresentação:** a marca fica integrada à superfície, sem faixa escura no topo.
+  "Entrar na área profissional" é a ação principal e "Ver demonstração" é secundária.
+  O layout usa uma coluna no celular e duas no tablet (a partir de 720 dp).
+- **Área profissional:** quatro abas numa barra flutuante em cápsula, com um único
+  indicador que desliza entre elas e respeita "Remover animações" do Android
+  (`src/BarraAbas.tsx`). O cabeçalho mostra Online, Sem conexão, Sincronizando ou
+  Envio pendente conforme a rede e a fila.
+- **Início:** Nova avaliação, Retomar aplicação e Avaliações recentes.
+- **Pacientes:** ficha com idade, data de nascimento, responsável, contato,
+  consentimento (com os passos para regularizar quando pendente) e histórico.
+  Ao cadastrar, a ficha do novo paciente abre direto. A aplicação continua com 1 a 30
+  figuras, gravação offline e fila de envio. Com conexão, o app deixa as primeiras 30
+  figuras de cada teste salvas no aparelho; sem conexão, só oferece as que já estão
+  salvas e explica como prepará-las.
+- **Avaliações:** paciente, data, progresso, gravações e estado (rascunho, envio
+  pendente, em revisão, concluída) com ícone e texto. Cada avaliação lista as
+  palavras (com busca quando passam de seis), áudio e revisão IPA com "Salvar e ir
+  para a próxima".
+  Depois do envio, a gravação fica guardada no aparelho para ser ouvida sem
+  conexão; as cópias são apagadas ao sair da conta.
+- **Conta:** Perfil, Aparência (Claro, Escuro, Sistema e tamanho de títulos e
+  textos, com prévia), Idioma (🇧🇷 Português (Brasil) e 🇺🇸 English (United States))
+  e Segurança (alterar senha por link; contas Google mostram que a senha é do
+  Google). As escolhas ficam salvas no MMKV e valem para o app inteiro.
+- **Entrada:** Entrar, Criar conta (com confirmação), Entrar com Google, mostrar
+  senha e Esqueci minha senha. O pedido de redefinição usa o link do Firebase e
+  mostra a mesma mensagem exista ou não a conta. O link pode ser aberto no
+  navegador ou colado no app ("Já recebi o link"), que trata link expirado ou já usado.
+  Sem rede, as ações de conta avisam na hora, sem esperar o tempo limite do Firebase.
+- **Sair da conta:** encerra a sessão; rascunhos e envios pendentes ficam no
+  aparelho sob o identificador da conta e só reabrem quando ela entrar de novo.
+
+Os textos dos dois idiomas estão em `src/i18n-textos.ts`, e as regras puras
+(datas, idade, estados da fila) em `src/modelo.ts`, testadas com Vitest.
+
+### Assinatura para atualizar a versão instalada
+
+O Gradle assina o release com a chave de teste. Para que o APK atualize a 0.5.1
+instalada, assine com a mesma chave (CN=Fonema) usando o script, que confere a
+impressão SHA-256 antes de aceitar o resultado:
+
+```powershell
+.\scripts\assinar-apk.ps1 -Apk C:\fn3601\apps\tablet\android\app\build\outputs\apk\release\app-release.apk
+```
+
 O ícone padrão e as camadas adaptativa e monocromática do Android usam o
 monograma de Fonema. A configuração da tela de abertura também usa esse símbolo.
 
