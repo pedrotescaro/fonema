@@ -116,3 +116,17 @@ as gravações da fila local para o Firestore quando a conexão volta. O usuári
 pode ouvir o áudio assim que gravar e pelo histórico após a sincronização. O
 catálogo publicado contém 30 figuras, e a quantidade é escolhida antes de cada
 aplicação.
+
+## Verificação do manifesto de produção
+
+Antes de enviar o AAB à Play, extraia o manifesto do módulo base com o
+bundletool e rode a verificação na raiz do projeto com Python 3.
+
+```powershell
+java -jar bundletool.jar dump manifest --bundle=fonema.aab --module=base | Set-Content -Encoding utf8 manifesto.xml
+python apps/tablet/scripts/verificar-manifesto.py manifesto.xml
+```
+
+O comando rejeita permissões fora da lista revisada, ausência de microfone ou
+internet e configurações de backup, depuração, teste ou tráfego em claro.
+Confira os componentes exportados e os esquemas impressos antes da distribuição.
