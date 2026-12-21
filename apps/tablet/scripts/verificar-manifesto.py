@@ -18,6 +18,17 @@ PERMITIDAS = {
 }
 
 
+EXPORTADOS = {
+    ("activity", PACOTE + ".MainActivity"): ("fonema", None),
+    ("activity", "com.google.firebase.auth.internal.GenericIdpActivity"): ("genericidp", None),
+    ("activity", "com.google.firebase.auth.internal.RecaptchaActivity"): ("recaptcha", None),
+    ("service", "com.google.android.gms.auth.api.signin.RevocationBoundService"): (
+        None, "com.google.android.gms.auth.api.signin.permission.REVOCATION_NOTIFICATION"
+    ),
+    ("receiver", "androidx.profileinstaller.ProfileInstallReceiver"): (None, "android.permission.DUMP"),
+}
+
+
 def verificar(manifesto):
     if manifesto.get("package") != PACOTE:
         raise SystemExit("Pacote inesperado para o Fonema.")
@@ -41,7 +52,20 @@ def verificar(manifesto):
             erros.append(f"Configuração insegura ou indefinida: {flag}")
     for componente in app:
         if componente.get(ANDROID + "exported") == "true":
-            print("Exportado:", componente.tag, componente.get(ANDROID + "name"))
+            nome = componente.get(ANDROID + "name")
+            chave = componente.tag, nome
+            print("Exportado:", *chave)
+            if chave not in EXPORTADOS:
+                erros.append(f"Componente exportado sem aprovação: {nome}")
+                continue
+            esquema, permissao = EXPORTADOS[chave]
+            esquemas = {d.get(ANDROID + "scheme") for d in componente.findall("intent-filter/data")}
+            if esquemas != ({esquema} if esquema else set()):
+                erros.append(f"Esquema inesperado: {nome}")
+            if componente.get(ANDROID + "permission") != permissao:
+                erros.append(f"Proteção alterada: {nome}")
+            if nome == PACOTE + ".MainActivity" and componente.get(ANDROID + "screenOrientation") != "portrait":
+                erros.append("Orientação da tela inicial diferente de retrato.")
             for dado in componente.findall("intent-filter/data"):
                 print("  Esquema:", dado.get(ANDROID + "scheme"))
     print("Permissões:", *sorted(permissoes), sep="\n  ")
