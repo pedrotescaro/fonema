@@ -29,7 +29,7 @@ def iniciar_firebase(config: Configuracao) -> None:
 
 
 def _verificar_token(token: str) -> dict[str, Any]:
-    resultado: dict[str, Any] = firebase_auth.verify_id_token(token)
+    resultado: dict[str, Any] = firebase_auth.verify_id_token(token, check_revoked=True)
     return resultado
 
 
@@ -50,6 +50,7 @@ def profissional_autenticado(
         ValueError,
         firebase_auth.InvalidIdTokenError,
         firebase_auth.ExpiredIdTokenError,
+        firebase_auth.UserDisabledError,
     ) as erro:
         log.info("token rejeitado: %s", type(erro).__name__)
         raise HTTPException(

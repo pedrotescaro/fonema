@@ -7,7 +7,16 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithCredential,
+  signInWithEmailAndPassword,
+  signOut,
 } from 'firebase/auth';
+import {
+  connectFirestoreEmulator,
+  doc,
+  getDocFromServer,
+  getFirestore as clienteFirestore,
+} from 'firebase/firestore';
+import { getAuth as adminAuth } from 'firebase-admin/auth';
 import { initializeApp as adminApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
@@ -43,7 +52,7 @@ async function criarConta(metodo: 'email' | 'google' = 'email') {
       : await createUserWithEmailAndPassword(auth, email, 'seis-123');
   const functions = getFunctions(app, REGIAO);
   connectFunctionsEmulator(functions, '127.0.0.1', 5001);
-  return { user, functions };
+  return { user, functions, auth, email, app };
 }
 
 beforeAll(async () => {
@@ -99,6 +108,43 @@ afterAll(async () => {
 });
 
 describe('etapa 3 no Emulator Suite', () => {
+  it('troca A → B → A no mesmo cliente sem transferir o acesso ao paciente', async () => {
+    const a = await criarConta();
+    const b = await criarConta();
+    const cliente = clienteFirestore(a.app);
+    connectFirestoreEmulator(cliente, '127.0.0.1', 8080);
+    const paciente = db.collection('pacientes').doc();
+    await paciente.set({
+      profissionalId: a.user.uid,
+      apelido: 'Sintético',
+      criadoEm: Timestamp.now(),
+    });
+    const ler = () => getDocFromServer(doc(cliente, paciente.path));
+    expect((await ler()).exists()).toBe(true);
+    await signOut(a.auth);
+    await expect(ler()).rejects.toMatchObject({ code: 'permission-denied' });
+    await signInWithEmailAndPassword(a.auth, b.email, 'seis-123');
+    await expect(ler()).rejects.toMatchObject({ code: 'permission-denied' });
+    await signOut(a.auth);
+    await signInWithEmailAndPassword(a.auth, a.email, 'seis-123');
+    expect((await ler()).exists()).toBe(true);
+  });
+
+  it('nega exportação e exclusão com sessão de uma conta desativada', async () => {
+    const { user, functions } = await criarConta();
+    const paciente = db.collection('pacientes').doc();
+    await paciente.set({ profissionalId: user.uid, apelido: 'Teste', criadoEm: Timestamp.now() });
+    await adminAuth(admin).updateUser(user.uid, { disabled: true });
+    for (const nome of ['exportarPaciente', 'excluirPaciente']) {
+      await expect(
+        httpsCallable(functions, nome)({ pacienteId: paciente.id }),
+      ).rejects.toMatchObject({
+        code: 'functions/permission-denied',
+      });
+    }
+    expect((await paciente.get()).exists).toBe(true);
+  });
+
   it('provisiona a conta, valida o dono, consolida a revisão e exclui os dados com mídias', async () => {
     const { user, functions } = await criarConta();
     expect((await user.getIdTokenResult()).claims.role).toBe('profissional');
@@ -220,7 +266,10 @@ describe('etapa 3 no Emulator Suite', () => {
     await expect(httpsCallable(functions, 'exportarPaciente')(payload)).resolves.toMatchObject({
       data: { paciente: { id: paciente.id } },
     });
+    const bloco = avaliacao.collection('audios').doc('carro').collection('blocos').doc('0');
+    await bloco.set({ dados: 'UklGRg==', total: 1 });
     await httpsCallable(functions, 'excluirPaciente')(payload);
+    expect((await bloco.get()).exists).toBe(false);
     expect((await paciente.get()).exists).toBe(false);
     expect((await avaliacao.get()).exists).toBe(false);
     expect((await termo.get()).exists).toBe(false);

@@ -2,15 +2,21 @@
   "expo": {
     "name": "Fonema",
     "slug": "fonema",
-    "version": "0.5.1",
+    "version": "0.6.0",
     "platforms": ["android"],
     "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
     "scheme": "fonema",
     "primaryColor": "#141414",
     "icon": "./assets/icon.png",
     "android": {
       "package": "br.com.fonema.app",
-      "versionCode": 6,
+      "blockedPermissions": [
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE"
+      ],
+      "versionCode": 7,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "monochromeImage": "./assets/adaptive-icon.png",

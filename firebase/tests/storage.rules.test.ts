@@ -55,6 +55,18 @@ describe('áudios', () => {
     await assertSucceeds(getBytes(ref(comoFono1(), AUDIO_FONO1)));
   });
 
+  it('nega papel revogado e arquivo sem vínculo com o titular', async () => {
+    const conta = st(ambiente.authenticatedContext(FONO1.uid, { role: 'revogado' }));
+    await assertFails(getBytes(ref(conta, AUDIO_FONO1)));
+    await ambiente.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore() as unknown as Firestore, 'avaliacoes/a1'), {
+        profissionalId: FONO2.uid,
+        pacienteId: 'p2',
+      });
+    });
+    await assertFails(getBytes(ref(comoFono1(), AUDIO_FONO1)));
+  });
+
   it('regravar substitui o arquivo', async () => {
     await assertSucceeds(uploadBytes(ref(comoFono1(), AUDIO_FONO1), WAV, wav));
   });

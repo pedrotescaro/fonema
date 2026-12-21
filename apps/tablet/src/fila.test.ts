@@ -22,26 +22,29 @@ const avaliacao: Aplicacao = {
 };
 
 describe('fila offline', () => {
-  it('persiste o progresso e retoma após falha sem reenviar o item confirmado', async () => {
-    let persistido = avaliacao;
-    const preparar = vi.fn<() => Promise<'enviar'>>().mockResolvedValue('enviar');
-    const enviar = vi
-      .fn<() => Promise<void>>()
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValue(undefined);
-    const concluir = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
-    const marcar = (a: Aplicacao) => {
-      persistido = structuredClone(a);
-    };
-    const op = { preparar, enviar, concluir, marcar };
-    await expect(sincronizarAplicacao(avaliacao, op)).rejects.toThrow('offline');
-    expect(persistido.enviados).toEqual(['carro']);
-    expect(concluir).not.toHaveBeenCalled();
-    await sincronizarAplicacao(persistido, op);
-    expect(enviar).toHaveBeenCalledTimes(3);
-    expect(persistido.enviados).toEqual(['carro', 'sapo']);
-    expect(concluir).toHaveBeenCalledTimes(1);
-    expect(atrasoTentativa(100)).toBe(60_000);
-  });
+  it.each(['offline', 'resource-exhausted'])(
+    'retoma após %s sem reenviar o item confirmado',
+    async (motivo) => {
+      let persistido = avaliacao;
+      const preparar = vi.fn<() => Promise<'enviar'>>().mockResolvedValue('enviar');
+      const enviar = vi
+        .fn<() => Promise<void>>()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error(motivo))
+        .mockResolvedValue(undefined);
+      const concluir = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      const marcar = (a: Aplicacao) => {
+        persistido = structuredClone(a);
+      };
+      const op = { preparar, enviar, concluir, marcar };
+      await expect(sincronizarAplicacao(avaliacao, op)).rejects.toThrow(motivo);
+      expect(persistido.enviados).toEqual(['carro']);
+      expect(concluir).not.toHaveBeenCalled();
+      await sincronizarAplicacao(persistido, op);
+      expect(enviar).toHaveBeenCalledTimes(3);
+      expect(persistido.enviados).toEqual(['carro', 'sapo']);
+      expect(concluir).toHaveBeenCalledTimes(1);
+      expect(atrasoTentativa(100)).toBe(60_000);
+    },
+  );
 });

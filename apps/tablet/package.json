@@ -1,6 +1,6 @@
 {
   "name": "@fono/tablet",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
@@ -10,7 +10,7 @@
     "eas-build-post-install": "pnpm --filter @fono/shared build",
     "typecheck": "tsc --noEmit",
     "lint": "eslint App.tsx app src",
-    "test": "vitest run src/fila.test.ts && jest --runInBand"
+    "test": "vitest run && jest --runInBand"
   },
   "dependencies": {
     "@expo-google-fonts/comfortaa": "^0.4.2",

@@ -31,6 +31,8 @@ import {
 import { Directory, File, Paths } from 'expo-file-system';
 import { createMMKV } from 'react-native-mmkv';
 import { create } from 'zustand';
+import { limiteBloco, montarAudio, validarWav } from './audio-spark';
+import { ErroFonema } from './erros';
 import { auth, converter, db, storage, emulador } from './firebase';
 import { atrasoTentativa, sincronizarAplicacao, type Aplicacao, type Gravação } from './fila';
 
@@ -53,6 +55,7 @@ function atualizarLista() {
 }
 
 export function listarAplicacoes(uid: string): Aplicacao[] {
+  if (auth.currentUser?.uid !== uid) return [];
   return operacoes
     .getAllKeys()
     .filter((chave) => chave.startsWith(`${uid}:`))
@@ -60,7 +63,8 @@ export function listarAplicacoes(uid: string): Aplicacao[] {
       const value = operacoes.getString(chave);
       if (!value) return [];
       try {
-        return [JSON.parse(value) as Aplicacao];
+        const a = JSON.parse(value) as Aplicacao;
+        return a.uid === uid && chave === `${a.uid}:${a.id}` ? [a] : [];
       } catch {
         return [];
       }
@@ -68,6 +72,7 @@ export function listarAplicacoes(uid: string): Aplicacao[] {
 }
 
 export function salvarAplicacao(a: Aplicacao) {
+  garantirSessao(a.uid);
   operacoes.set(`${a.uid}:${a.id}`, JSON.stringify(a));
   atualizarLista();
 }
@@ -78,7 +83,35 @@ function descartarArquivo(uri: string) {
 }
 
 function garantirSessao(uid: string) {
-  if (auth.currentUser?.uid !== uid) throw new Error('A sessão profissional mudou.');
+  if (auth.currentUser?.uid !== uid) throw new ErroFonema('erro.sessaoMudou');
+}
+
+/** Pasta das cópias de áudio já enviadas, separada por conta. */
+export function pastaRevisao(uid: string) {
+  return new Directory(arquivos, 'revisao', encodeURIComponent(uid));
+}
+
+function arquivoRevisao(uid: string, avaliacaoId: string, itemId: string) {
+  return new File(
+    pastaRevisao(uid),
+    `${encodeURIComponent(avaliacaoId)}-${encodeURIComponent(itemId)}.wav`,
+  );
+}
+
+/** Mantém a gravação enviada como cópia local, para ouvir no histórico sem conexão. */
+async function guardarCopia(uid: string, avaliacaoId: string, gravacao: Gravação) {
+  if (!gravacao.arquivo) return;
+  try {
+    const origem = new File(gravacao.arquivo);
+    if (!origem.exists) return;
+    pasta(pastaRevisao(uid));
+    const destino = arquivoRevisao(uid, avaliacaoId, gravacao.itemId);
+    if (destino.exists) destino.delete();
+    await origem.move(destino);
+    if (auth.currentUser?.uid !== uid) descartarArquivo(destino.uri);
+  } catch {
+    descartarArquivo(gravacao.arquivo);
+  }
 }
 
 async function preparar(a: Aplicacao) {
@@ -126,12 +159,14 @@ async function enviar(a: Aplicacao, gravacao: Gravação) {
         contentType: FORMATO_AUDIO.contentType,
       });
     } else {
-      const dados = await new File(gravacao.arquivo).base64();
-      const total = Math.ceil(dados.length / 500000);
-      if (total > 3) throw new Error('A gravação ultrapassou o limite de 30 segundos.');
+      const arquivo = new File(gravacao.arquivo);
+      validarWav(await arquivo.bytes());
+      const dados = await arquivo.base64();
+      const total = Math.ceil(dados.length / limiteBloco);
+      if (total > 3) throw new ErroFonema('erro.audioLimite');
       for (let i = 0; i < total; i++)
         lote.set(doc(db, 'avaliacoes', a.id, 'audios', gravacao.itemId, 'blocos', String(i)), {
-          dados: dados.slice(i * 500000, (i + 1) * 500000),
+          dados: dados.slice(i * limiteBloco, (i + 1) * limiteBloco),
           total,
         });
     }
@@ -178,7 +213,10 @@ export function observarEnvio(uid: string, conectado: boolean) {
             await updateDoc(doc(db, 'avaliacoes', job.id), { status: 'em_revisao' });
           },
         });
-        for (const r of Object.values(a.respostas)) if (r.arquivo) descartarArquivo(r.arquivo);
+        for (const r of Object.values(a.respostas)) {
+          garantirSessao(uid);
+          await guardarCopia(uid, a.id, r);
+        }
         operacoes.remove(`${uid}:${a.id}`);
         atualizarLista();
         tentativa = 0;
@@ -205,12 +243,13 @@ export function observarEnvio(uid: string, conectado: boolean) {
   };
 }
 
-export function criarPaciente(dados: unknown) {
+export async function criarPaciente(dados: unknown) {
   const paciente = pacienteDadosSchema.parse(dados);
   if (new Date(`${paciente.dataNascimento}T00:00:00`).getTime() > Date.now())
-    throw new Error('Data de nascimento futura.');
+    throw new ErroFonema('val.dataFutura');
   const docRef = doc(collection(db, 'pacientes'));
-  return setDoc(docRef, { ...paciente, criadoEm: serverTimestamp() });
+  await setDoc(docRef, { ...paciente, criadoEm: serverTimestamp() });
+  return docRef.id;
 }
 
 export async function registrarConsentimento(pacienteId: string, uid: string, aceitoPor: string) {
@@ -223,6 +262,75 @@ export async function registrarConsentimento(pacienteId: string, uid: string, ac
   const refDoc = doc(collection(db, 'pacientes', pacienteId, 'consentimentos'));
   await setDoc(refDoc, { ...dados, aceitoEm: serverTimestamp() });
   return refDoc.id;
+}
+
+function figuraLocal(testeId: string, itemId: string) {
+  return new File(figuras, `${encodeURIComponent(testeId)}-${encodeURIComponent(itemId)}.png`);
+}
+
+function figuraPronta(arquivo: File) {
+  return arquivo.exists && arquivo.size > 0;
+}
+
+const baixando = new Map<string, Promise<void>>();
+
+/** Baixa uma figura; pedidos simultâneos do mesmo arquivo compartilham o download. */
+function baixarFigura(arquivo: File, item: { id: string; imagemPath: string }) {
+  const atual = baixando.get(arquivo.uri);
+  if (atual) return atual;
+  const promessa = gravarFigura(arquivo, item).finally(() => {
+    baixando.delete(arquivo.uri);
+  });
+  baixando.set(arquivo.uri, promessa);
+  return promessa;
+}
+
+async function gravarFigura(arquivo: File, item: { id: string; imagemPath: string }) {
+  pasta(figuras);
+  const parcial = new File(figuras, `${arquivo.name}.download`);
+  descartarArquivo(parcial.uri);
+  if (emulador) {
+    await writeToFile(ref(storage, item.imagemPath), parcial.uri.replace(/^file:\/\//u, ''));
+  } else {
+    const figura = await getDoc(doc(db, 'figuras', item.id));
+    const base64: unknown = figura.get('dados');
+    if (typeof base64 !== 'string') throw new ErroFonema('erro.figuraIndisponivel');
+    parcial.create();
+    parcial.write(base64, { encoding: 'base64' });
+  }
+  await parcial.move(arquivo);
+}
+
+/** Quantas figuras, na ordem do teste, já podem ser usadas sem conexão. */
+export function figurasProntas(testeId: string, itemIds: string[]) {
+  const faltando = itemIds.findIndex((id) => !figuraPronta(figuraLocal(testeId, id)));
+  return faltando === -1 ? itemIds.length : faltando;
+}
+
+const catalogosBaixados = new Set<string>();
+
+/**
+ * Com conexão, deixa as primeiras figuras de cada teste salvas no aparelho para que
+ * a aplicação funcione depois sem internet. Baixa só o que falta, uma vez por sessão.
+ */
+export async function baixarCatalogo(testeId: string, limite: number) {
+  if (catalogosBaixados.has(testeId)) return;
+  catalogosBaixados.add(testeId);
+  try {
+    const { docs } = await getDocsFromServer(
+      query(
+        collection(db, 'testes', testeId, 'itens').withConverter(converter(itemTesteSchema)),
+        orderBy('ordem'),
+      ),
+    );
+    for (const item of docs.slice(0, limite).map((d) => d.data())) {
+      const arquivo = figuraLocal(testeId, item.id);
+      if (!figuraPronta(arquivo)) await baixarFigura(arquivo, item);
+    }
+  } catch (e) {
+    catalogosBaixados.delete(testeId);
+    throw e;
+  }
 }
 
 export async function prepararAplicacao(
@@ -238,31 +346,15 @@ export async function prepararAplicacao(
   );
   const { docs } = await (conectado ? getDocsFromServer(consulta) : getDocsFromCache(consulta));
   if (!Number.isInteger(quantidade) || quantidade < 1 || quantidade > docs.length)
-    throw new Error('Escolha uma quantidade de figuras disponível neste catálogo.');
+    throw new ErroFonema('erro.quantidade');
   const idade = idadeEmMeses(paciente.dataNascimento);
-  if (idade > 216) throw new Error('A idade deste paciente excede o limite do cadastro infantil.');
-  pasta(figuras);
+  if (idade > 216) throw new ErroFonema('val.idadeLimite');
   const itens: Aplicacao['itens'] = [];
   for (const item of docs.slice(0, quantidade).map((d) => d.data())) {
-    const arquivo = new File(
-      figuras,
-      `${encodeURIComponent(testeId)}-${encodeURIComponent(item.id)}.png`,
-    );
-    if (!arquivo.exists || !arquivo.size) {
-      if (!conectado)
-        throw new Error('Conecte-se para baixar todas as figuras antes da aplicação.');
-      const parcial = new File(figuras, `${arquivo.name}.download`);
-      descartarArquivo(parcial.uri);
-      if (emulador) {
-        await writeToFile(ref(storage, item.imagemPath), parcial.uri.replace(/^file:\/\//u, ''));
-      } else {
-        const figura = await getDoc(doc(db, 'figuras', item.id));
-        const base64: unknown = figura.get('dados');
-        if (typeof base64 !== 'string') throw new Error('Figura indisponível. Tente novamente.');
-        parcial.create();
-        parcial.write(base64, { encoding: 'base64' });
-      }
-      await parcial.move(arquivo);
+    const arquivo = figuraLocal(testeId, item.id);
+    if (!figuraPronta(arquivo)) {
+      if (!conectado) throw new ErroFonema('erro.figurasOffline');
+      await baixarFigura(arquivo, item);
     }
     itens.push({ id: item.id, imagem: arquivo.uri });
   }
@@ -285,7 +377,7 @@ export async function prepararAplicacao(
 
 export async function prepararPerfil() {
   const user = auth.currentUser;
-  if (!user) throw new Error('Entre novamente.');
+  if (!user) throw new ErroFonema('erro.sessaoMudou');
   const perfil = doc(db, 'profissionais', user.uid);
   if (!(await getDoc(perfil)).exists())
     await setDoc(perfil, {
@@ -295,38 +387,58 @@ export async function prepararPerfil() {
     });
 }
 
-export async function baixarAudio(avaliacaoId: string, itemId: string) {
-  pasta(gravacoes);
-  const arquivo = new File(gravacoes, `revisao-${avaliacaoId}-${itemId}.wav`);
-  if (arquivo.exists && arquivo.size > 44) return arquivo.uri;
-  const parcial = new File(gravacoes, `revisao-${avaliacaoId}-${itemId}.download`);
+/** Áudio de uma resposta já enviada: usa a cópia local ou baixa uma vez. */
+export async function baixarAudio(uid: string, avaliacaoId: string, itemId: string) {
+  garantirSessao(uid);
+  pasta(pastaRevisao(uid));
+  const arquivo = arquivoRevisao(uid, avaliacaoId, itemId);
+  if (arquivo.exists) {
+    if (!emulador) {
+      const bytes = await arquivo.bytes();
+      try {
+        validarWav(bytes);
+      } catch {
+        descartarArquivo(arquivo.uri);
+      }
+    }
+    garantirSessao(uid);
+    if (arquivo.size > 44) return arquivo.uri;
+  }
+  const parcial = new File(pastaRevisao(uid), `${arquivo.name}.download`);
   descartarArquivo(parcial.uri);
   if (emulador) {
     await writeToFile(
-      ref(storage, caminhos.audio(auth.currentUser?.uid ?? '', avaliacaoId, itemId)),
+      ref(storage, caminhos.audio(uid, avaliacaoId, itemId)),
       parcial.uri.replace(/^file:\/\//u, ''),
     );
+    garantirSessao(uid);
     await parcial.move(arquivo);
+    garantirSessao(uid);
     return arquivo.uri;
   }
   const blocos = await getDocs(
     collection(db, 'avaliacoes', avaliacaoId, 'audios', itemId, 'blocos'),
   );
-  const partes = blocos.docs.sort((a, b) => Number(a.id) - Number(b.id));
-  if (
-    !partes.length ||
-    partes.some(
-      (bloco, indice) =>
-        bloco.id !== String(indice) ||
-        bloco.get('total') !== partes.length ||
-        typeof bloco.get('dados') !== 'string',
-    )
-  )
-    throw new Error('Áudio incompleto. Aguarde a sincronização.');
-  parcial.create();
-  parcial.write(partes.map((b) => String(b.get('dados'))).join(''), { encoding: 'base64' });
-  await parcial.move(arquivo);
-  return arquivo.uri;
+  garantirSessao(uid);
+  const dados = montarAudio(
+    blocos.docs.map((b) => ({
+      id: b.id,
+      dados: b.get('dados') as unknown,
+      total: b.get('total') as unknown,
+    })),
+  );
+  try {
+    parcial.create();
+    parcial.write(dados, { encoding: 'base64' });
+    validarWav(await parcial.bytes());
+    garantirSessao(uid);
+    await parcial.move(arquivo);
+    garantirSessao(uid);
+    return arquivo.uri;
+  } catch (erro) {
+    descartarArquivo(parcial.uri);
+    throw erro;
+  }
 }
 
 export function gravarResposta(
@@ -335,13 +447,20 @@ export function gravarResposta(
   anotacao: string,
   bytes: Uint8Array | null,
 ) {
+  garantirSessao(a.uid);
   const anterior = a.respostas[itemId]?.arquivo;
   let novo: File | undefined;
   if (bytes) {
-    pasta(gravacoes);
-    novo = new File(gravacoes, `${a.id}-${itemId}-${Date.now()}.wav`);
-    novo.create();
-    novo.write(bytes);
+    const diretorio = new Directory(gravacoes, encodeURIComponent(a.uid));
+    pasta(diretorio);
+    novo = new File(diretorio, `${a.id}-${itemId}-${Date.now()}.wav`);
+    try {
+      novo.create();
+      novo.write(bytes);
+    } catch (erro) {
+      if (novo.uri !== anterior) descartarArquivo(novo.uri);
+      throw erro;
+    }
   }
   const resposta = {
     itemId,
@@ -350,7 +469,12 @@ export function gravarResposta(
     pulado: !novo,
   };
   const atual = { ...a, respostas: { ...a.respostas, [itemId]: resposta } };
-  salvarAplicacao(atual);
+  try {
+    salvarAplicacao(atual);
+  } catch (erro) {
+    if (novo && novo.uri !== anterior) descartarArquivo(novo.uri);
+    throw erro;
+  }
   if (anterior && anterior !== novo?.uri) descartarArquivo(anterior);
   return atual;
 }

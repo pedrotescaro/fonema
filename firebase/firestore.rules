@@ -12,8 +12,15 @@ service cloud.firestore {
 
     // ---------- Autenticação e papéis ----------
 
+    function contaPermitida() {
+      return request.auth != null && (
+        request.auth.token.get('role', '') in ['profissional', 'admin']
+        || (!('role' in request.auth.token) && request.auth.token.get('email', '') is string
+            && request.auth.token.email.size() > 0));
+    }
+
     function ehProfissional() {
-      return request.auth != null
+      return contaPermitida()
         && (request.auth.token.get('role', '') in ['profissional', 'admin']
             || exists(/databases/$(database)/documents/profissionais/$(request.auth.uid)));
     }
@@ -83,9 +90,9 @@ service cloud.firestore {
     // Perfil próprio criado no primeiro acesso ou pela função de cadastro.
 
     match /profissionais/{profissionalId} {
-      allow read: if request.auth != null && uid() == profissionalId;
+      allow read: if contaPermitida() && uid() == profissionalId;
 
-      allow create: if request.auth != null && uid() == profissionalId
+      allow create: if contaPermitida() && uid() == profissionalId
         && request.auth.token.get('email', '') != ''
         && temExatamente(novo(), ['nome', 'registroCrfa', 'criadoEm'])
         && ehTexto(novo().nome, 1, 120)
@@ -305,18 +312,43 @@ service cloud.firestore {
 
         allow delete: if false;
       }
-       // WAV dividido em blocos menores que o limite de documento do Firestore.
+      // Resposta e blocos chegam juntos no mesmo lote do tablet.
       match /audios/{itemId}/blocos/{bloco} {
+        function vinculado() {
+          let a = getAfter(docAvaliacao(avaliacaoId)).data;
+          let r = getAfter(/databases/$(database)/documents/avaliacoes/$(avaliacaoId)/respostas/$(itemId)).data;
+          return a.profissionalId == uid() && r.profissionalId == uid()
+            && a.status in ['em_andamento', 'aguardando_analise']
+            && ativoParaEscrita(a.pacienteId)
+            && (!('itensSelecionados' in a) || itemId in a.itensSelecionados)
+            && exists(/databases/$(database)/documents/testes/$(a.testeId)/itens/$(itemId))
+            && !r.pulado && r.audioPath == 'audios/' + uid() + '/' + avaliacaoId + '/' + itemId + '.wav';
+        }
+
+        function parte(id) {
+          return /databases/$(database)/documents/avaliacoes/$(avaliacaoId)/audios/$(itemId)/blocos/$(id);
+        }
+
+        function conjunto(total) {
+          return getAfter(parte('0')).data.total == total
+            && (total >= 2 ? getAfter(parte('1')).data.total == total : !existsAfter(parte('1')))
+            && (total == 3 ? getAfter(parte('2')).data.total == total : !existsAfter(parte('2')));
+        }
+
         allow read: if ehProfissional() && donoDaAvaliacao(avaliacaoId);
-        allow create, update: if ehProfissional() && donoDaAvaliacao(avaliacaoId)
-          && ativoParaEscrita(get(docAvaliacao(avaliacaoId)).data.pacienteId)
-          && get(docAvaliacao(avaliacaoId)).data.status in ['em_andamento', 'aguardando_analise']
-          && bloco in ['0', '1', '2']
+        allow create, update: if ehProfissional() && vinculado()
           && temExatamente(novo(), ['dados', 'total'])
-          && novo().dados is string && novo().dados.size() > 0 && novo().dados.size() <= 500000
-          && novo().total is int && novo().total >= 1 && novo().total <= 3;
+          && novo().total is int && novo().total >= 1 && novo().total <= 3
+          && bloco in ['0', '1', '2'] && int(bloco) < novo().total
+          && novo().dados is string && novo().dados.size() > 0 && novo().dados.size() % 4 == 0
+          && novo().dados.size() <= 500000
+          && (int(bloco) == novo().total - 1
+              ? novo().dados.matches('^[A-Za-z0-9+/]+={0,2}$')
+              : novo().dados.size() == 500000 && novo().dados.matches('^[A-Za-z0-9+/]+$'))
+          && (bloco != '0' || (novo().dados.size() >= 64 && novo().dados.matches('^UklGR.*')))
+          && conjunto(novo().total);
       }
-   }
+    }
 
     // ---------- config (processos, normas de idade) ----------
 
