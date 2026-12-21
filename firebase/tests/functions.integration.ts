@@ -7,7 +7,15 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithCredential,
+  signInWithEmailAndPassword,
+  signOut,
 } from 'firebase/auth';
+import {
+  connectFirestoreEmulator,
+  doc,
+  getDocFromServer,
+  getFirestore as clienteFirestore,
+} from 'firebase/firestore';
 import { getAuth as adminAuth } from 'firebase-admin/auth';
 import { initializeApp as adminApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
@@ -44,7 +52,7 @@ async function criarConta(metodo: 'email' | 'google' = 'email') {
       : await createUserWithEmailAndPassword(auth, email, 'seis-123');
   const functions = getFunctions(app, REGIAO);
   connectFunctionsEmulator(functions, '127.0.0.1', 5001);
-  return { user, functions };
+  return { user, functions, auth, email, app };
 }
 
 beforeAll(async () => {
@@ -100,6 +108,28 @@ afterAll(async () => {
 });
 
 describe('etapa 3 no Emulator Suite', () => {
+  it('troca A → B → A no mesmo cliente sem transferir o acesso ao paciente', async () => {
+    const a = await criarConta();
+    const b = await criarConta();
+    const cliente = clienteFirestore(a.app);
+    connectFirestoreEmulator(cliente, '127.0.0.1', 8080);
+    const paciente = db.collection('pacientes').doc();
+    await paciente.set({
+      profissionalId: a.user.uid,
+      apelido: 'Sintético',
+      criadoEm: Timestamp.now(),
+    });
+    const ler = () => getDocFromServer(doc(cliente, paciente.path));
+    expect((await ler()).exists()).toBe(true);
+    await signOut(a.auth);
+    await expect(ler()).rejects.toMatchObject({ code: 'permission-denied' });
+    await signInWithEmailAndPassword(a.auth, b.email, 'seis-123');
+    await expect(ler()).rejects.toMatchObject({ code: 'permission-denied' });
+    await signOut(a.auth);
+    await signInWithEmailAndPassword(a.auth, a.email, 'seis-123');
+    expect((await ler()).exists()).toBe(true);
+  });
+
   it('nega exportação e exclusão com sessão de uma conta desativada', async () => {
     const { user, functions } = await criarConta();
     const paciente = db.collection('pacientes').doc();
