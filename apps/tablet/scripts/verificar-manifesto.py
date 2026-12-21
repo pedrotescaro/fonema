@@ -50,10 +50,12 @@ def verificar(manifesto):
         padrao = "false" if flag in ("debuggable", "testOnly") else None
         if app.get(ANDROID + flag, padrao) != "false":
             erros.append(f"Configuração insegura ou indefinida: {flag}")
+    encontrados = set()
     for componente in app:
         if componente.get(ANDROID + "exported") == "true":
             nome = componente.get(ANDROID + "name")
             chave = componente.tag, nome
+            encontrados.add(chave)
             print("Exportado:", *chave)
             if chave not in EXPORTADOS:
                 erros.append(f"Componente exportado sem aprovação: {nome}")
@@ -64,10 +66,15 @@ def verificar(manifesto):
                 erros.append(f"Esquema inesperado: {nome}")
             if componente.get(ANDROID + "permission") != permissao:
                 erros.append(f"Proteção alterada: {nome}")
-            if nome == PACOTE + ".MainActivity" and componente.get(ANDROID + "screenOrientation") != "portrait":
+            # O bundletool imprime o valor numérico de SCREEN_ORIENTATION_PORTRAIT.
+            if nome == PACOTE + ".MainActivity" and componente.get(
+                ANDROID + "screenOrientation"
+            ) not in ("portrait", "1"):
                 erros.append("Orientação da tela inicial diferente de retrato.")
             for dado in componente.findall("intent-filter/data"):
                 print("  Esquema:", dado.get(ANDROID + "scheme"))
+    if ("activity", PACOTE + ".MainActivity") not in encontrados:
+        erros.append("Atividade principal ausente.")
     print("Permissões:", *sorted(permissoes), sep="\n  ")
     if erros:
         raise SystemExit("\n".join(erros))
