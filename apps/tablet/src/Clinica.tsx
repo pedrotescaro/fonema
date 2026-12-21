@@ -515,6 +515,7 @@ export default function Clinica() {
             setSessao(null);
             return;
           }
+          setSessao(undefined);
           // Sem rede, a sessão local ainda permite retomar rascunhos já baixados.
           void prepararPerfil()
             .then(() => false)

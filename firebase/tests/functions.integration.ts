@@ -8,6 +8,7 @@ import {
   GoogleAuthProvider,
   signInWithCredential,
 } from 'firebase/auth';
+import { getAuth as adminAuth } from 'firebase-admin/auth';
 import { initializeApp as adminApp } from 'firebase-admin/app';
 import { getFirestore, Timestamp } from 'firebase-admin/firestore';
 import { getStorage } from 'firebase-admin/storage';
@@ -99,6 +100,21 @@ afterAll(async () => {
 });
 
 describe('etapa 3 no Emulator Suite', () => {
+  it('nega exportação e exclusão com sessão de uma conta desativada', async () => {
+    const { user, functions } = await criarConta();
+    const paciente = db.collection('pacientes').doc();
+    await paciente.set({ profissionalId: user.uid, apelido: 'Teste', criadoEm: Timestamp.now() });
+    await adminAuth(admin).updateUser(user.uid, { disabled: true });
+    for (const nome of ['exportarPaciente', 'excluirPaciente']) {
+      await expect(
+        httpsCallable(functions, nome)({ pacienteId: paciente.id }),
+      ).rejects.toMatchObject({
+        code: 'functions/permission-denied',
+      });
+    }
+    expect((await paciente.get()).exists).toBe(true);
+  });
+
   it('provisiona a conta, valida o dono, consolida a revisão e exclui os dados com mídias', async () => {
     const { user, functions } = await criarConta();
     expect((await user.getIdTokenResult()).claims.role).toBe('profissional');

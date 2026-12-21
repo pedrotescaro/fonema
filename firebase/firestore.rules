@@ -12,8 +12,15 @@ service cloud.firestore {
 
     // ---------- Autenticação e papéis ----------
 
+    function contaPermitida() {
+      return request.auth != null && (
+        request.auth.token.get('role', '') in ['profissional', 'admin']
+        || (!('role' in request.auth.token) && request.auth.token.get('email', '') is string
+            && request.auth.token.email.size() > 0));
+    }
+
     function ehProfissional() {
-      return request.auth != null
+      return contaPermitida()
         && (request.auth.token.get('role', '') in ['profissional', 'admin']
             || exists(/databases/$(database)/documents/profissionais/$(request.auth.uid)));
     }
@@ -83,9 +90,9 @@ service cloud.firestore {
     // Perfil próprio criado no primeiro acesso ou pela função de cadastro.
 
     match /profissionais/{profissionalId} {
-      allow read: if request.auth != null && uid() == profissionalId;
+      allow read: if contaPermitida() && uid() == profissionalId;
 
-      allow create: if request.auth != null && uid() == profissionalId
+      allow create: if contaPermitida() && uid() == profissionalId
         && request.auth.token.get('email', '') != ''
         && temExatamente(novo(), ['nome', 'registroCrfa', 'criadoEm'])
         && ehTexto(novo().nome, 1, 120)

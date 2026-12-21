@@ -26,6 +26,11 @@ service firebase.storage {
       return !firestore.exists(/databases/(default)/documents/exclusoesPacientes/$(pacienteId));
     }
 
+    function avaliacaoVisivel(profissionalId, avaliacaoId) {
+      let avaliacao = firestore.get(/databases/(default)/documents/avaliacoes/$(avaliacaoId)).data;
+      return avaliacao.profissionalId == profissionalId && pacienteDisponivel(avaliacao.pacienteId);
+    }
+
     function avaliacaoGravavel(profissionalId, avaliacaoId) {
       let avaliacao = firestore.get(/databases/(default)/documents/avaliacoes/$(avaliacaoId)).data;
       return avaliacao.profissionalId == profissionalId
@@ -34,7 +39,7 @@ service firebase.storage {
     }
 
     match /audios/{profissionalId}/{avaliacaoId}/{arquivo} {
-      allow read: if ehDono(profissionalId);
+      allow get: if ehDono(profissionalId) && avaliacaoVisivel(profissionalId, avaliacaoId);
 
       // Regravar substitui o arquivo (update).
       allow create, update: if ehDono(profissionalId)
@@ -48,7 +53,9 @@ service firebase.storage {
     }
 
     match /consentimentos/{profissionalId}/{pacienteId}/{arquivo} {
-      allow read: if ehDono(profissionalId);
+      allow get: if ehDono(profissionalId)
+        && firestore.get(/databases/(default)/documents/pacientes/$(pacienteId)).data.profissionalId == profissionalId
+        && pacienteDisponivel(pacienteId);
 
       allow create: if ehDono(profissionalId)
         && firestore.get(/databases/(default)/documents/pacientes/$(pacienteId)).data.profissionalId == profissionalId

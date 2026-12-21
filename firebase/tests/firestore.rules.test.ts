@@ -92,6 +92,24 @@ it('cria apenas o próprio perfil profissional sem aceitar privilégios de admin
   await assertFails(getDoc(doc(comoFono2(), 'pacientes', 'paciente-do-teste')));
 });
 
+it('preserva a conta Spark e bloqueia papel revogado mesmo com perfil anterior', async () => {
+  const email = 'sintetico@example.test';
+  const legado = db(ambiente.authenticatedContext(FONO1.uid, { email }));
+  await assertSucceeds(getDoc(doc(legado, 'pacientes/p1')));
+  await assertFails(getDoc(doc(legado, 'pacientes/p2')));
+  await assertFails(getDoc(doc(comoAdmin(), 'pacientes/p1')));
+  const bloqueado = db(ambiente.authenticatedContext(FONO1.uid, { email, role: 'revogado' }));
+  await assertFails(getDoc(doc(bloqueado, 'profissionais/fono1')));
+  await assertFails(getDoc(doc(bloqueado, 'pacientes/p1')));
+  await assertFails(
+    getDocs(query(collection(bloqueado, 'pacientes'), where('profissionalId', '==', FONO1.uid))),
+  );
+  await assertFails(updateDoc(doc(bloqueado, 'pacientes/p1'), { apelido: 'Teste' }));
+  await assertFails(deleteDoc(doc(bloqueado, 'pacientes/p1')));
+  await assertSucceeds(getDoc(doc(comoFono2(), 'pacientes/p2')));
+  await assertFails(getDoc(doc(comoFono2(), 'pacientes/p1')));
+});
+
 const novoPaciente = (profissionalId: string) => ({
   profissionalId,
   apelido: 'Teo',

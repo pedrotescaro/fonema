@@ -8,6 +8,7 @@ import {
   roleSchema,
   transcricaoSchema,
 } from '@fono/shared';
+import { getAuth } from 'firebase-admin/auth';
 import { initializeApp } from 'firebase-admin/app';
 import {
   getFirestore,
@@ -46,11 +47,19 @@ function validar<S extends z.ZodType>(schema: S, dados: unknown): z.output<S> {
   return resultado.data;
 }
 
-function profissional(request: CallableRequest<unknown>) {
+async function profissional(request: CallableRequest<unknown>) {
   const auth = request.auth;
   if (!auth) throw new HttpsError('unauthenticated', 'Entre para continuar.');
   if (!roleSchema.safeParse(auth.token.role).success)
     throw new HttpsError('permission-denied', 'A conta precisa de acesso profissional.');
+  const token = request.rawRequest.get('authorization')?.match(/^Bearer (\S+)$/iu)?.[1];
+  if (!token) negar();
+  try {
+    const atual = await getAuth().verifyIdToken(token, true);
+    if (atual.uid !== auth.uid) negar();
+  } catch {
+    negar();
+  }
   return auth.uid;
 }
 
@@ -150,7 +159,7 @@ export const recalcularAoReceberAplicacao = onDocumentUpdated(
 );
 
 export const revisarResposta = onCall(callOptions, async (request) => {
-  const uid = profissional(request);
+  const uid = await profissional(request);
   const { avaliacaoId, itemId, transcricao, confirmar } = validar(revisaoSchema, request.data);
   const ref = db.collection('avaliacoes').doc(avaliacaoId);
   const snap = await ref.get();
@@ -228,7 +237,7 @@ export const revisarResposta = onCall(callOptions, async (request) => {
 });
 
 export const concluirAvaliacao = onCall(callOptions, async (request) => {
-  const uid = profissional(request);
+  const uid = await profissional(request);
   const { avaliacaoId } = validar(avaliacaoIdSchema, request.data);
   const ref = db.collection('avaliacoes').doc(avaliacaoId);
   await db.runTransaction(async (tx) => {
@@ -255,7 +264,7 @@ export const concluirAvaliacao = onCall(callOptions, async (request) => {
 });
 
 export const exportarPaciente = onCall({ ...callOptions, timeoutSeconds: 120 }, async (request) => {
-  const uid = profissional(request);
+  const uid = await profissional(request);
   const { pacienteId } = validar(pacienteIdSchema, request.data);
   return db.runTransaction(async (tx) => {
     const ref = db.collection('pacientes').doc(pacienteId);
@@ -292,7 +301,7 @@ export const exportarPaciente = onCall({ ...callOptions, timeoutSeconds: 120 }, 
 });
 
 export const excluirPaciente = onCall({ ...callOptions, timeoutSeconds: 300 }, async (request) => {
-  const uid = profissional(request);
+  const uid = await profissional(request);
   const { pacienteId } = validar(pacienteIdSchema, request.data);
   const ref = db.collection('pacientes').doc(pacienteId);
   const exclusao = db.collection('exclusoesPacientes').doc(pacienteId);

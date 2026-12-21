@@ -588,6 +588,9 @@ function Sessao() {
     let versao = 0;
     const unsubscribe = onIdTokenChanged(auth, (user) => {
       const atual = ++versao;
+      setErro('');
+      setSessao(undefined);
+      queryClient.clear();
       if (!user) {
         setSessao({ user });
         return;
