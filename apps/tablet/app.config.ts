@@ -1,9 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ConfigContext, ExpoConfig } from 'expo/config';
 import {
   AndroidConfig,
   withAndroidManifest,
+  withDangerousMod,
   withGradleProperties,
   withProjectBuildGradle,
 } from 'expo/config-plugins';
@@ -62,6 +63,8 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       if (application) {
         application.$['android:usesCleartextTraffic'] = emulador ? 'true' : 'false';
         application.$['android:allowBackup'] = 'false';
+        application.$['android:fullBackupContent'] = 'false';
+        application.$['android:dataExtractionRules'] = '@xml/fonema_extraction_rules';
       }
       // Android 16 respeita o modo retrato em tablets quando esta atividade usa a compatibilidade.
       const atividade = AndroidConfig.Manifest.getMainActivityOrThrow(mod.modResults) as ReturnType<
@@ -77,7 +80,34 @@ export default ({ config }: ConfigContext): ExpoConfig => {
       return mod;
     },
   );
-  const android = withProjectBuildGradle(manifest, (mod) => {
+  const protegido = withDangerousMod(manifest, [
+    'android',
+    (mod) => {
+      const xml = resolve(mod.modRequest.platformProjectRoot, 'app/src/main/res/xml');
+      mkdirSync(xml, { recursive: true });
+      const dominios = [
+        'root',
+        'file',
+        'database',
+        'sharedpref',
+        'external',
+        'device_root',
+        'device_file',
+        'device_database',
+        'device_sharedpref',
+      ];
+      const exclusoes = dominios.map((d) => `<exclude domain="${d}" path="." />`).join('\n');
+      writeFileSync(
+        resolve(xml, 'fonema_extraction_rules.xml'),
+        `<data-extraction-rules>
+  <cloud-backup>${exclusoes}</cloud-backup>
+  <device-transfer>${exclusoes}</device-transfer>
+</data-extraction-rules>`,
+      );
+      return mod;
+    },
+  ]);
+  const android = withProjectBuildGradle(protegido, (mod) => {
     // O Firebase Auth 24.0.1 ainda publica metadados para o compilador Kotlin 2.1 do Expo SDK 57.
     const authSdk = "resolutionStrategy.force 'com.google.firebase:firebase-auth:24.0.1'";
     if (

@@ -55,6 +55,7 @@ function atualizarLista() {
 }
 
 export function listarAplicacoes(uid: string): Aplicacao[] {
+  if (auth.currentUser?.uid !== uid) return [];
   return operacoes
     .getAllKeys()
     .filter((chave) => chave.startsWith(`${uid}:`))
@@ -62,7 +63,8 @@ export function listarAplicacoes(uid: string): Aplicacao[] {
       const value = operacoes.getString(chave);
       if (!value) return [];
       try {
-        return [JSON.parse(value) as Aplicacao];
+        const a = JSON.parse(value) as Aplicacao;
+        return a.uid === uid && chave === `${a.uid}:${a.id}` ? [a] : [];
       } catch {
         return [];
       }
@@ -70,6 +72,7 @@ export function listarAplicacoes(uid: string): Aplicacao[] {
 }
 
 export function salvarAplicacao(a: Aplicacao) {
+  garantirSessao(a.uid);
   operacoes.set(`${a.uid}:${a.id}`, JSON.stringify(a));
   atualizarLista();
 }
@@ -105,6 +108,7 @@ async function guardarCopia(uid: string, avaliacaoId: string, gravacao: Grava√ß√
     const destino = arquivoRevisao(uid, avaliacaoId, gravacao.itemId);
     if (destino.exists) destino.delete();
     await origem.move(destino);
+    if (auth.currentUser?.uid !== uid) descartarArquivo(destino.uri);
   } catch {
     descartarArquivo(gravacao.arquivo);
   }
@@ -209,7 +213,10 @@ export function observarEnvio(uid: string, conectado: boolean) {
             await updateDoc(doc(db, 'avaliacoes', job.id), { status: 'em_revisao' });
           },
         });
-        for (const r of Object.values(a.respostas)) await guardarCopia(uid, a.id, r);
+        for (const r of Object.values(a.respostas)) {
+          garantirSessao(uid);
+          await guardarCopia(uid, a.id, r);
+        }
         operacoes.remove(`${uid}:${a.id}`);
         atualizarLista();
         tentativa = 0;
@@ -440,13 +447,20 @@ export function gravarResposta(
   anotacao: string,
   bytes: Uint8Array | null,
 ) {
+  garantirSessao(a.uid);
   const anterior = a.respostas[itemId]?.arquivo;
   let novo: File | undefined;
   if (bytes) {
-    pasta(gravacoes);
-    novo = new File(gravacoes, `${a.id}-${itemId}-${Date.now()}.wav`);
-    novo.create();
-    novo.write(bytes);
+    const diretorio = new Directory(gravacoes, encodeURIComponent(a.uid));
+    pasta(diretorio);
+    novo = new File(diretorio, `${a.id}-${itemId}-${Date.now()}.wav`);
+    try {
+      novo.create();
+      novo.write(bytes);
+    } catch (erro) {
+      if (novo.uri !== anterior) descartarArquivo(novo.uri);
+      throw erro;
+    }
   }
   const resposta = {
     itemId,
@@ -455,7 +469,12 @@ export function gravarResposta(
     pulado: !novo,
   };
   const atual = { ...a, respostas: { ...a.respostas, [itemId]: resposta } };
-  salvarAplicacao(atual);
+  try {
+    salvarAplicacao(atual);
+  } catch (erro) {
+    if (novo && novo.uri !== anterior) descartarArquivo(novo.uri);
+    throw erro;
+  }
   if (anterior && anterior !== novo?.uri) descartarArquivo(anterior);
   return atual;
 }
