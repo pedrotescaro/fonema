@@ -236,7 +236,10 @@ describe('etapa 3 no Emulator Suite', () => {
     await expect(httpsCallable(functions, 'exportarPaciente')(payload)).resolves.toMatchObject({
       data: { paciente: { id: paciente.id } },
     });
+    const bloco = avaliacao.collection('audios').doc('carro').collection('blocos').doc('0');
+    await bloco.set({ dados: 'UklGRg==', total: 1 });
     await httpsCallable(functions, 'excluirPaciente')(payload);
+    expect((await bloco.get()).exists).toBe(false);
     expect((await paciente.get()).exists).toBe(false);
     expect((await avaliacao.get()).exists).toBe(false);
     expect((await termo.get()).exists).toBe(false);

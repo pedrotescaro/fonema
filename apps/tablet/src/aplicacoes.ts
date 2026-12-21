@@ -31,6 +31,7 @@ import {
 import { Directory, File, Paths } from 'expo-file-system';
 import { createMMKV } from 'react-native-mmkv';
 import { create } from 'zustand';
+import { limiteBloco, montarAudio, validarWav } from './audio-spark';
 import { ErroFonema } from './erros';
 import { auth, converter, db, storage, emulador } from './firebase';
 import { atrasoTentativa, sincronizarAplicacao, type Aplicacao, type Gravação } from './fila';
@@ -154,12 +155,14 @@ async function enviar(a: Aplicacao, gravacao: Gravação) {
         contentType: FORMATO_AUDIO.contentType,
       });
     } else {
-      const dados = await new File(gravacao.arquivo).base64();
-      const total = Math.ceil(dados.length / 500000);
+      const arquivo = new File(gravacao.arquivo);
+      validarWav(await arquivo.bytes());
+      const dados = await arquivo.base64();
+      const total = Math.ceil(dados.length / limiteBloco);
       if (total > 3) throw new ErroFonema('erro.audioLimite');
       for (let i = 0; i < total; i++)
         lote.set(doc(db, 'avaliacoes', a.id, 'audios', gravacao.itemId, 'blocos', String(i)), {
-          dados: dados.slice(i * 500000, (i + 1) * 500000),
+          dados: dados.slice(i * limiteBloco, (i + 1) * limiteBloco),
           total,
         });
     }
@@ -379,9 +382,21 @@ export async function prepararPerfil() {
 
 /** Áudio de uma resposta já enviada: usa a cópia local ou baixa uma vez. */
 export async function baixarAudio(uid: string, avaliacaoId: string, itemId: string) {
+  garantirSessao(uid);
   pasta(pastaRevisao(uid));
   const arquivo = arquivoRevisao(uid, avaliacaoId, itemId);
-  if (arquivo.exists && arquivo.size > 44) return arquivo.uri;
+  if (arquivo.exists) {
+    if (!emulador) {
+      const bytes = await arquivo.bytes();
+      try {
+        validarWav(bytes);
+      } catch {
+        descartarArquivo(arquivo.uri);
+      }
+    }
+    garantirSessao(uid);
+    if (arquivo.size > 44) return arquivo.uri;
+  }
   const parcial = new File(pastaRevisao(uid), `${arquivo.name}.download`);
   descartarArquivo(parcial.uri);
   if (emulador) {
@@ -389,27 +404,34 @@ export async function baixarAudio(uid: string, avaliacaoId: string, itemId: stri
       ref(storage, caminhos.audio(uid, avaliacaoId, itemId)),
       parcial.uri.replace(/^file:\/\//u, ''),
     );
+    garantirSessao(uid);
     await parcial.move(arquivo);
+    garantirSessao(uid);
     return arquivo.uri;
   }
   const blocos = await getDocs(
     collection(db, 'avaliacoes', avaliacaoId, 'audios', itemId, 'blocos'),
   );
-  const partes = blocos.docs.sort((a, b) => Number(a.id) - Number(b.id));
-  if (
-    !partes.length ||
-    partes.some(
-      (bloco, indice) =>
-        bloco.id !== String(indice) ||
-        bloco.get('total') !== partes.length ||
-        typeof bloco.get('dados') !== 'string',
-    )
-  )
-    throw new ErroFonema('erro.audioIncompleto');
-  parcial.create();
-  parcial.write(partes.map((b) => String(b.get('dados'))).join(''), { encoding: 'base64' });
-  await parcial.move(arquivo);
-  return arquivo.uri;
+  garantirSessao(uid);
+  const dados = montarAudio(
+    blocos.docs.map((b) => ({
+      id: b.id,
+      dados: b.get('dados') as unknown,
+      total: b.get('total') as unknown,
+    })),
+  );
+  try {
+    parcial.create();
+    parcial.write(dados, { encoding: 'base64' });
+    validarWav(await parcial.bytes());
+    garantirSessao(uid);
+    await parcial.move(arquivo);
+    garantirSessao(uid);
+    return arquivo.uri;
+  } catch (erro) {
+    descartarArquivo(parcial.uri);
+    throw erro;
+  }
 }
 
 export function gravarResposta(
